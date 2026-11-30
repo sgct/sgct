@@ -10,9 +10,12 @@
 
 #include <sgct/network.h>
 #include <sgct/shareddata.h>
+#include <bit>
 #include <cstdint>
 #include <cstring>
+#include <initializer_list>
 #include <string>
+#include <string_view>
 #include <vector>
 
 using namespace sgct;
@@ -26,6 +29,15 @@ namespace {
 
         bool operator==(const Pod&) const noexcept = default;
     };
+
+    std::vector<std::byte> bytes(std::initializer_list<int> values) {
+        std::vector<std::byte> res;
+        res.reserve(values.size());
+        for (const int v : values) {
+            res.push_back(static_cast<std::byte>(v));
+        }
+        return res;
+    }
 
     template <typename T>
     T roundTrip(const T& value) {
@@ -149,6 +161,66 @@ TEST_CASE("SharedData: Serialize sequence", "[shareddata]") {
     CHECK(ws == L"xyz");
     CHECK(b == true);
     CHECK(pos == buffer.size());
+}
+
+TEST_CASE("SharedData: Serialized byte layout", "[shareddata]") {
+    // This is the format in which the data is sent between the nodes of a cluster, so it
+    // must not change by accident. Values are stored in the byte order of the machine
+    // without any padding between them, and sizes are prefixed as 32 bit integers
+    if constexpr (std::endian::native != std::endian::little) {
+        SKIP("The expected bytes are only valid on little-endian machines");
+    }
+
+    auto serialize = [](const auto& value) {
+        std::vector<std::byte> buffer;
+        serializeObject(buffer, value);
+        return buffer;
+    };
+
+    SECTION("Fundamental types") {
+        CHECK(serialize(uint8_t(0xAB)) == bytes({ 0xAB }));
+        CHECK(serialize(int16_t(-2)) == bytes({ 0xFE, 0xFF }));
+        CHECK(serialize(uint32_t(0x04030201)) == bytes({ 0x01, 0x02, 0x03, 0x04 }));
+        CHECK(serialize(int32_t(-1)) == bytes({ 0xFF, 0xFF, 0xFF, 0xFF }));
+        CHECK(serialize(1.f) == bytes({ 0x00, 0x00, 0x80, 0x3F }));
+        CHECK(
+            serialize(1.0) == bytes({ 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xF0, 0x3F })
+        );
+        CHECK(serialize(true) == bytes({ 0x01 }));
+        CHECK(serialize(false) == bytes({ 0x00 }));
+    }
+
+    SECTION("Struct") {
+        // The struct is copied as it is, including the padding between the members
+        CHECK(serialize(Pod()).size() == sizeof(Pod));
+    }
+
+    SECTION("Vector") {
+        CHECK(serialize(std::vector<uint16_t>()) == bytes({ 0x00, 0x00, 0x00, 0x00 }));
+        CHECK(
+            serialize(std::vector<uint16_t>{ 0x0201, 0x0403 }) ==
+            bytes({ 0x02, 0x00, 0x00, 0x00, 0x01, 0x02, 0x03, 0x04 })
+        );
+    }
+
+    SECTION("String") {
+        const std::vector<std::byte> expected =
+            bytes({ 0x02, 0x00, 0x00, 0x00, 'a', 'b' });
+        CHECK(serialize(std::string("ab")) == expected);
+        CHECK(serialize(std::string_view("ab")) == expected);
+        CHECK(serialize(std::string()) == bytes({ 0x00, 0x00, 0x00, 0x00 }));
+    }
+
+    SECTION("Wstring") {
+        // The size is the number of characters, which are stored with the size of the
+        // platform's wchar_t
+        const std::vector<std::byte> buffer = serialize(std::wstring(L"ab"));
+        REQUIRE(buffer.size() == sizeof(uint32_t) + 2 * sizeof(wchar_t));
+        const std::vector<std::byte> size(buffer.begin(), buffer.begin() + 4);
+        CHECK(size == bytes({ 0x02, 0x00, 0x00, 0x00 }));
+        CHECK(buffer[4] == std::byte('a'));
+        CHECK(buffer[4 + sizeof(wchar_t)] == std::byte('b'));
+    }
 }
 
 TEST_CASE("SharedData: Encode", "[shareddata]") {

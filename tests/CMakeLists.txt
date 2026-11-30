@@ -17,6 +17,8 @@ target_sources(
     test_correction_obj.cpp
     test_correction_paulbourke.cpp
     test_correction_pfm.cpp
+    test_correction_scalable.cpp
+    test_correction_sciss.cpp
     test_correction_simcad.cpp
     test_error.cpp
     test_image.cpp

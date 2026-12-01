@@ -7,6 +7,7 @@
  ****************************************************************************************/
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include <sgct/commandline.h>
 #include <array>
@@ -331,6 +332,31 @@ TEST_CASE("CommandLine: Invalid numbers", "[commandline]") {
         CHECK(!config.nodeId.has_value());
         CHECK(args.empty());
     }
+    {
+        // The entire value has to be a number
+        const std::string value = GENERATE("1x", "1.5", "1 2", "");
+        CAPTURE(value);
+        std::vector<std::string> args = { "--local", value };
+        const Configuration config = parseArguments(args);
+        CHECK(!config.nodeId.has_value());
+        CHECK(args.empty());
+    }
+    {
+        std::vector<std::string> args = { "--wait-timeout", "2.5s" };
+        const Configuration config = parseArguments(args);
+        CHECK(!config.waitTimeout.has_value());
+        CHECK(args.empty());
+    }
+}
+
+TEST_CASE("CommandLine: Numbers with surrounding whitespace", "[commandline]") {
+    std::vector<std::string> args = { "--local", " 2 ", "--wait-timeout", "\t2.5\n" };
+    const Configuration config = parseArguments(args);
+    REQUIRE(config.nodeId.has_value());
+    CHECK(*config.nodeId == 2);
+    REQUIRE(config.waitTimeout.has_value());
+    CHECK(*config.waitTimeout == 2.5f);
+    CHECK(args.empty());
 }
 
 TEST_CASE("CommandLine: Help message", "[commandline]") {

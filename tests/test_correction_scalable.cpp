@@ -18,6 +18,7 @@
 #include <array>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 // Meshes that specify a field of view (PERSPECTIVE_LEFT, ...) update the frustums
@@ -335,4 +336,35 @@ TEST_CASE("Scalable: Illegal vertex", "[correction][scalable]") {
     );
     CAPTURE(Content);
     checkScalableError(std::string(Header) + Content + std::string(Faces), 2036);
+}
+
+TEST_CASE("Scalable: Invalid number", "[correction][scalable]") {
+    // Each pair replaces one line of the default mesh
+    const auto [from, to] = GENERATE(
+        std::pair("VERTICES 5", "VERTICES abc"),
+        std::pair("VERTICES 5", "VERTICES 5x"),
+        std::pair("VERTICES 5", "VERTICES"),
+        std::pair("FACES 4", "FACES 99999999999"),
+        std::pair("NATIVEXRES 100", "NATIVEXRES 100.5"),
+        std::pair("60 40 255 0.5 0.5", "60 40 2x5 0.5 0.5"),
+        std::pair("60 40 255 0.5 0.5", "60 40 255 0.5 0.5.5"),
+        std::pair("60 40 255 0.5 0.5", "60 4o 255 0.5 0.5"),
+        std::pair("[ 3 0 4 ]", "[ 3 x 4 ]"),
+        std::pair("[ 3 0 4 ]", "[ 3 -1 4 ]")
+    );
+    CAPTURE(from, to);
+    std::string content = mesh();
+    content.replace(content.find(from), std::string_view(from).size(), to);
+    checkScalableError(content, 2062);
+}
+
+TEST_CASE("Scalable: Additional values after a number", "[correction][scalable]") {
+    checkScalableError(mesh("ORTHO_LEFT 0 1\n"), 2062);
+}
+
+TEST_CASE("Scalable: Key starting with a digit", "[correction][scalable]") {
+    // The key is unknown and must not be read as the first value of a vertex
+    test::TestViewport vp;
+    const Buffer buf = loadMesh(mesh("3D_MODE 1\n"), vp.viewport());
+    checkDefaultMesh(buf);
 }

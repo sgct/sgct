@@ -17,13 +17,30 @@
 #include <sgct/log.h>
 #include <sgct/opengl.h>
 #include <sgct/profiling.h>
+#include "parsehelper.h"
 #include <fstream>
-#include <stdexcept>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
 
 namespace {
+    template <typename T>
+    T readNumber(std::string_view value, const std::filesystem::path& path,
+                 const std::string& line)
+    {
+        const std::optional<T> number = sgct::parseNumber<T>(value);
+        if (!number.has_value()) {
+            throw sgct::Error(
+                sgct::Error::Component::Scalable, 2062,
+                std::format(
+                    "Invalid number '{}' in file '{}' in line {}", value, path, line
+                )
+            );
+        }
+        return *number;
+    }
+
     struct Data {
         int nVertices = 0;
         int nFaces = 0;
@@ -136,11 +153,11 @@ Buffer generateScalableMesh(const std::filesystem::path& path, BaseViewport& par
             }
         }
         else if (first == "VERTICES") {
-            data.nVertices = std::stoi(std::string(rest));
+            data.nVertices = readNumber<int>(rest, path, line);
             data.vertices.reserve(data.nVertices);
         }
         else if (first == "FACES") {
-            data.nFaces = std::stoi(std::string(rest));
+            data.nFaces = readNumber<int>(rest, path, line);
             data.faces.reserve(data.nFaces);
         }
         else if (first == "MAPPING") {
@@ -168,62 +185,62 @@ Buffer generateScalableMesh(const std::filesystem::path& path, BaseViewport& par
             }
         }
         else if (first == "ORTHO_LEFT") {
-            data.ortho.left = std::stof(std::string(rest));
+            data.ortho.left = readNumber<float>(rest, path, line);
         }
         else if (first == "ORTHO_RIGHT") {
-            data.ortho.right = std::stof(std::string(rest));
+            data.ortho.right = readNumber<float>(rest, path, line);
         }
         else if (first == "ORTHO_TOP") {
-            data.ortho.top = std::stof(std::string(rest));
+            data.ortho.top = readNumber<float>(rest, path, line);
         }
         else if (first == "ORTHO_BOTTOM") {
-            data.ortho.bottom = std::stof(std::string(rest));
+            data.ortho.bottom = readNumber<float>(rest, path, line);
         }
         else if (first == "PERSPECTIVE_XOFFSET") {
-            data.perspective.offset.x = std::stof(std::string(rest));
+            data.perspective.offset.x = readNumber<float>(rest, path, line);
             data.perspective.hasOffset = true;
         }
         else if (first == "PERSPECTIVE_YOFFSET") {
-            data.perspective.offset.y = std::stof(std::string(rest));
+            data.perspective.offset.y = readNumber<float>(rest, path, line);
             data.perspective.hasOffset = true;
         }
         else if (first == "PERSPECTIVE_ZOFFSET") {
-            data.perspective.offset.z = std::stof(std::string(rest));
+            data.perspective.offset.z = readNumber<float>(rest, path, line);
             data.perspective.hasOffset = true;
         }
         else if (first == "PERSPECTIVE_ROLL") {
-            data.perspective.direction.roll = std::stof(std::string(rest));
+            data.perspective.direction.roll = readNumber<float>(rest, path, line);
         }
         else if (first == "PERSPECTIVE_PITCH") {
-            data.perspective.direction.pitch = std::stof(std::string(rest));
+            data.perspective.direction.pitch = readNumber<float>(rest, path, line);
         }
         else if (first == "PERSPECTIVE_YAW") {
-            data.perspective.direction.yaw = std::stof(std::string(rest));
+            data.perspective.direction.yaw = readNumber<float>(rest, path, line);
         }
         else if (first == "PERSPECTIVE_LEFT") {
-            data.perspective.fov.left = std::stof(std::string(rest));
+            data.perspective.fov.left = readNumber<float>(rest, path, line);
             data.perspective.hasFov = true;
         }
         else if (first == "PERSPECTIVE_RIGHT") {
-            data.perspective.fov.right = std::stof(std::string(rest));
+            data.perspective.fov.right = readNumber<float>(rest, path, line);
             data.perspective.hasFov = true;
         }
         else if (first == "PERSPECTIVE_TOP") {
-            data.perspective.fov.top = std::stof(std::string(rest));
+            data.perspective.fov.top = readNumber<float>(rest, path, line);
             data.perspective.hasFov = true;
         }
         else if (first == "PERSPECTIVE_BOTTOM") {
-            data.perspective.fov.bottom = std::stof(std::string(rest));
+            data.perspective.fov.bottom = readNumber<float>(rest, path, line);
             data.perspective.hasFov = true;
         }
         else if (first == "NATIVEXRES") {
-            data.resolution.x = std::stoi(std::string(rest));
+            data.resolution.x = readNumber<int>(rest, path, line);
         }
         else if (first == "NATIVEYRES") {
-            data.resolution.y = std::stoi(std::string(rest));
+            data.resolution.y = readNumber<int>(rest, path, line);
         }
         else if (first == "SUBVERSION") {
-            const int version = std::stoi(std::string(rest));
+            const int version = readNumber<int>(rest, path, line);
             if (version != 5) {
                 Log::Warning(std::format(
                     "Found subversion {} in mesh '{}' but only version 5 is tested",
@@ -232,7 +249,7 @@ Buffer generateScalableMesh(const std::filesystem::path& path, BaseViewport& par
             }
         }
         else if (first == "GAMMA") {
-            const float gamma = std::stof(std::string(rest));
+            const float gamma = readNumber<float>(rest, path, line);
             if (gamma != data.gamma) {
                 data.gamma = gamma;
                 Log::Warning(std::format(
@@ -242,10 +259,10 @@ Buffer generateScalableMesh(const std::filesystem::path& path, BaseViewport& par
             }
         }
         else if (first == "DO_NO_WARP") {
-            data.doNotWarp = std::stoi(std::string(rest)) != 0;
+            data.doNotWarp = readNumber<int>(rest, path, line) != 0;
         }
         else if (first == "USE_SPHERE_SAMPLE_COORDINATE_SYSTEM") {
-            const bool useSphereSampling = std::stoi(std::string(rest)) != 0;
+            const bool useSphereSampling = readNumber<int>(rest, path, line) != 0;
             if (useSphereSampling) {
                 Log::Warning(std::format(
                     "Found request to use Sphere Sample Coordinate System in mesh {} "
@@ -254,7 +271,7 @@ Buffer generateScalableMesh(const std::filesystem::path& path, BaseViewport& par
             }
         }
         else if (first == "FRUSTUM_EULER_ANGLES") {
-            data.frustumEulerAngles.useAngles = std::stoi(std::string(rest)) != 0;
+            data.frustumEulerAngles.useAngles = readNumber<int>(rest, path, line) != 0;
             if (data.frustumEulerAngles.useAngles) {
                 Log::Warning(std::format(
                     "Enabled frustum euler angles in mesh '{}' but we do not know how "
@@ -263,19 +280,19 @@ Buffer generateScalableMesh(const std::filesystem::path& path, BaseViewport& par
             }
         }
         else if (first == "FRUSTUM_EULER_YAW") {
-            data.frustumEulerAngles.yaw = std::stof(std::string(rest));
+            data.frustumEulerAngles.yaw = readNumber<float>(rest, path, line);
         }
         else if (first == "FRUSTUM_EULER_PITCH") {
-            data.frustumEulerAngles.pitch = std::stof(std::string(rest));
+            data.frustumEulerAngles.pitch = readNumber<float>(rest, path, line);
         }
         else if (first == "FRUSTUM_EULER_ROLL") {
-            data.frustumEulerAngles.roll = std::stof(std::string(rest));
+            data.frustumEulerAngles.roll = readNumber<float>(rest, path, line);
         }
         else if (first == "LABEL") {
             data.label = std::string(rest);
         }
         else if (first == "APPLY_MASK") {
-            data.applyMask = std::stoi(std::string(rest)) != 0;
+            data.applyMask = readNumber<int>(rest, path, line) != 0;
             if (data.applyMask) {
                 Log::Warning(std::format(
                     "Mesh '{}' requested to apply a mask. Currently this is handled "
@@ -285,7 +302,7 @@ Buffer generateScalableMesh(const std::filesystem::path& path, BaseViewport& par
             }
         }
         else if (first == "APPLY_BLACK_LEVEL") {
-            data.applyBlackLevel = std::stoi(std::string(rest)) != 0;
+            data.applyBlackLevel = readNumber<int>(rest, path, line) != 0;
             if (data.applyBlackLevel) {
                 Log::Warning(std::format(
                     "Mesh '{}' requested to apply a blacklevel image. Currently this is "
@@ -295,7 +312,7 @@ Buffer generateScalableMesh(const std::filesystem::path& path, BaseViewport& par
             }
         }
         else if (first == "APPLY_COLOR") {
-            data.applyColor = std::stoi(std::string(rest)) != 0;
+            data.applyColor = readNumber<int>(rest, path, line) != 0;
             if (data.applyColor) {
                 Log::Warning(std::format(
                     "Mesh '{}' requested to apply an overlay image. Currently this is "
@@ -342,19 +359,15 @@ Buffer generateScalableMesh(const std::filesystem::path& path, BaseViewport& par
             const std::string_view f3 = rest.substr(0, sep);
 
             Data::Face f;
-            f.f1 = static_cast<unsigned int>(std::stoi(std::string(f1)));
-            f.f2 = static_cast<unsigned int>(std::stoi(std::string(f2)));
-            f.f3 = static_cast<unsigned int>(std::stoi(std::string(f3)));
+            f.f1 = readNumber<unsigned int>(f1, path, line);
+            f.f2 = readNumber<unsigned int>(f2, path, line);
+            f.f3 = readNumber<unsigned int>(f3, path, line);
             data.faces.push_back(f);
         }
         else {
-            // Nothing matched previously, so it has to be a vertex or an unknown key now
-            try {
-                // We try to convert the first value into a float.  If it succeeds, we
-                // have reached the vertices.  Otherwise we have found an unknown key
-                [[maybe_unused]] const float dummy = std::stof(std::string(first));
-            }
-            catch (const std::invalid_argument&) {
+            // Nothing matched previously, so it has to be a vertex or an unknown key now.
+            // If the first value is a number, we have reached the vertices
+            if (!parseNumber<float>(first).has_value()) {
                 Log::Warning(std::format(
                     "Unknown key {} found in scalable mesh '{}'. Please report usage of "
                     "this key, preferably with an example, to the SGCT developers",
@@ -362,7 +375,6 @@ Buffer generateScalableMesh(const std::filesystem::path& path, BaseViewport& par
                 ));
                 continue;
             }
-
 
             const std::string_view x = first;
 
@@ -405,11 +417,11 @@ Buffer generateScalableMesh(const std::filesystem::path& path, BaseViewport& par
             const std::string_view t = rest.substr(0, rest.find(' '));
 
             Data::Vertex vertex;
-            vertex.x = std::stof(std::string(x));
-            vertex.y = std::stof(std::string(y));
-            vertex.intensity = std::stoi(std::string(intensity));
-            vertex.s = std::stof(std::string(s));
-            vertex.t = std::stof(std::string(t));
+            vertex.x = readNumber<float>(x, path, line);
+            vertex.y = readNumber<float>(y, path, line);
+            vertex.intensity = readNumber<int>(intensity, path, line);
+            vertex.s = readNumber<float>(s, path, line);
+            vertex.t = readNumber<float>(t, path, line);
             data.vertices.push_back(vertex);
         }
     }

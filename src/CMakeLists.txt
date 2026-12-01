@@ -23,6 +23,7 @@ configure_file(
 target_include_directories(
   sgct
   PUBLIC $<INSTALL_INTERFACE:include>
+  PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}
 )
 
 target_sources(
@@ -96,6 +97,7 @@ target_sources(
     ${PROJECT_SOURCE_DIR}/include/sgct/projection/sphericalmirror.h
 
   PRIVATE
+    parsehelper.h
     baseviewport.cpp
     clustermanager.cpp
     commandline.cpp

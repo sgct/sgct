@@ -8,35 +8,28 @@
 
 #include <sgct/commandline.h>
 
+#include "parsehelper.h"
+#include <algorithm>
 #include <format>
 #include <iostream>
-#include <stdexcept>
+#include <optional>
 #include <string_view>
-#include <type_traits>
 
 namespace {
     template <typename T>
-    std::optional<T> parseNumber(std::string_view flag, const std::string& value) {
-        try {
-            if constexpr (std::is_same_v<T, int>) {
-                return std::stoi(value);
-            }
-            else {
-                return std::stof(value);
-            }
+    std::optional<T> parseArgument(std::string_view flag, std::string_view value) {
+        const std::optional<T> number = sgct::parseNumber<T>(value);
+        if (!number.has_value()) {
+            std::cerr << std::format("Invalid value for {}: {}\n", flag, value);
         }
-        catch (const std::logic_error&) {
-            // std::invalid_argument and std::out_of_range
-            std::cerr << "Invalid value for " << flag << ": " << value << '\n';
-            return std::nullopt;
-        }
+        return number;
     }
 
     // Screenshot numbers start at 0, so negative values are invalid
     std::optional<int> parseScreenshotNumber(std::string_view flag,
-                                             const std::string& value)
+                                             std::string_view value)
     {
-        const std::optional<int> n = parseNumber<int>(flag, value);
+        const std::optional<int> n = parseArgument<int>(flag, value);
         if (n.has_value() && *n < 0) {
             std::cerr << std::format("Invalid value for {}: {}\n", flag, value);
             return std::nullopt;
@@ -66,7 +59,7 @@ Configuration parseArguments(std::vector<std::string>& arg) {
         }
         else if ((arg[i] == "--local" || arg[i] == "-l") && arg.size() > (i + 1)) {
             config.isServer = true;
-            config.nodeId = parseNumber<int>(arg[i], arg[i + 1]);
+            config.nodeId = parseArgument<int>(arg[i], arg[i + 1]);
             arg.erase(arg.begin() + i, arg.begin() + i + 2);
         }
         else if (arg[i] == "--loglevel" && arg.size() > (i + 1)) {
@@ -97,7 +90,7 @@ Configuration parseArguments(std::vector<std::string>& arg) {
             arg.erase(arg.begin() + i);
         }
         else if (arg[i] == "--number-capture-threads" && arg.size() > (i + 1)) {
-            const std::optional<int> n = parseNumber<int>(arg[i], arg[i + 1]);
+            const std::optional<int> n = parseArgument<int>(arg[i], arg[i + 1]);
             if (n.has_value()) {
                 config.nCaptureThreads = std::max(*n, 1);
             }
@@ -121,7 +114,7 @@ Configuration parseArguments(std::vector<std::string>& arg) {
         }
         else if (arg[i] == "--screenshot-bit-depth" && arg.size() > (i + 1)) {
             if (arg[i + 1] == "8" || arg[i + 1] == "16") {
-                config.screenshotBitDepth = std::stoi(arg[i + 1]);
+                config.screenshotBitDepth = arg[i + 1] == "8" ? 8 : 16;
             }
             else {
                 std::cerr <<
@@ -142,7 +135,7 @@ Configuration parseArguments(std::vector<std::string>& arg) {
             arg.erase(arg.begin() + i);
         }
         else if (arg[i] == "--wait-timeout" && arg.size() > (i + 1)) {
-            config.waitTimeout = parseNumber<float>(arg[i], arg[i + 1]);
+            config.waitTimeout = parseArgument<float>(arg[i], arg[i + 1]);
             arg.erase(arg.begin() + i, arg.begin() + i + 2);
         }
         else {

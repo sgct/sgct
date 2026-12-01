@@ -129,6 +129,24 @@ TEST_CASE("OBJ: Invalid number", "[correction][obj]") {
     checkObjError("vt 0 b\n", 2036);
     checkObjError("v 0 0 0\nvt 0 0\nf 1 x 1\n", 2036);
     checkObjError("v 0 0 0\nvt 0 0\nf 1 1 99999999999\n", 2036);
+
+    // The entire value has to be a number
+    checkObjError("v 0a 0 0\n", 2036);
+    checkObjError("v 0 0 0z\n", 2036);
+    checkObjError("vt 0.5.5 0\n", 2036);
+    checkObjError("v 0 0 0\nvt 0 0\nf 1 1.5 1\n", 2036);
+    checkObjError("v 0 0 0\nvt 0 0\nf 1 1 1x/1\n", 2036);
+}
+
+TEST_CASE("OBJ: w coordinate is ignored", "[correction][obj]") {
+    const test::TempFile file = test::TempFile(
+        "w.obj",
+        "v 0.5 0.25 0 1\nv 0 0 0 1\nv 1 0 0 1\nvt 0 0\nvt 1 0\nvt 1 1\nf 1 2 3\n"
+    );
+    const Buffer buf = generateOBJMesh(file.path());
+    REQUIRE(buf.vertices.size() == 3);
+    CHECK_THAT(buf.vertices[0].x, WithinAbs(0.5f, 1e-6));
+    CHECK_THAT(buf.vertices[0].y, WithinAbs(0.25f, 1e-6));
 }
 
 TEST_CASE("OBJ: Example meshes", "[correction][obj]") {

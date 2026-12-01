@@ -97,6 +97,7 @@ target_sources(
     ${PROJECT_SOURCE_DIR}/include/sgct/projection/sphericalmirror.h
 
   PRIVATE
+    defer.h
     parsehelper.h
     baseviewport.cpp
     clustermanager.cpp

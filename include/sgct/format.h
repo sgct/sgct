@@ -11,6 +11,8 @@
 
 #include <filesystem>
 #include <format>
+#include <string>
+#include <string_view>
 
 template <>
 struct std::formatter<std::filesystem::path> {
@@ -19,7 +21,14 @@ struct std::formatter<std::filesystem::path> {
     }
 
     auto format(const std::filesystem::path& path, std::format_context& ctx) const {
-        return std::format_to(ctx.out(), "{}", path.string());
+        // The path is written as UTF-8. On Windows, `path.string()` uses the ANSI code
+        // page instead and throws for characters that do not exist in it
+        const std::u8string str = path.u8string();
+        return std::format_to(
+            ctx.out(),
+            "{}",
+            std::string_view(reinterpret_cast<const char*>(str.data()), str.size())
+        );
     }
 };
 

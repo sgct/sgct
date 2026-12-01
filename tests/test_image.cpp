@@ -15,6 +15,10 @@
 #include <array>
 #include <cstdint>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <string>
 
 using namespace sgct;
 using namespace sgct::test;
@@ -268,6 +272,33 @@ TEST_CASE("Image: Errors", "[image]") {
             9012
         );
     }
+}
+
+TEST_CASE("Image: Save to a path with non-ASCII characters", "[image]") {
+    std::array<unsigned char, 80> png = TestPng;
+    Image img;
+    img.load(png.data(), static_cast<int>(png.size()));
+
+    const std::filesystem::path path =
+        std::filesystem::temp_directory_path() / u8"sgct-test-\u03b1\u4e2d.png";
+    img.save(path);
+    REQUIRE(std::filesystem::exists(path));
+
+    // stb_image can only open files with ASCII paths on Windows, so it reads the file
+    // from memory instead
+    std::ifstream file = std::ifstream(path, std::ios::binary);
+    std::string content = std::string(std::istreambuf_iterator<char>(file), {});
+    file.close();
+    std::filesystem::remove(path);
+
+    Image loaded;
+    loaded.load(
+        reinterpret_cast<unsigned char*>(content.data()),
+        static_cast<int>(content.size())
+    );
+    REQUIRE(loaded.size() == img.size());
+    REQUIRE(loaded.channels() == img.channels());
+    CHECK(std::memcmp(loaded.data(), img.data(), 18) == 0);
 }
 
 TEST_CASE("Image: Move", "[image]") {

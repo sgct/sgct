@@ -32,6 +32,7 @@
 #include <utility>
 
 #ifdef SGCT_HAS_SCALABLE
+#include "defer.h"
 #include "EasyBlendSDK.h"
 #endif // SGCT_HAS_SCALABLE
 
@@ -378,6 +379,8 @@ config::Window createScalableConfiguration(
             )
         );
     }
+    // Uninitializes the mesh when leaving the function, also if an error is thrown
+    defer { EasyBlendSDK_Uninitialize(&mesh); };
 
     res.isDecorated = res.isDecorated.value_or(false);
     res.draw2D = res.draw2D.value_or(false);
@@ -449,14 +452,37 @@ config::Window createScalableConfiguration(
             )
         );
     }
-
-    EasyBlendSDK_Uninitialize(&mesh);
 #else // ^^^^ SGCT_HAS_SCALABLE // !SGCT_HAS_SCALABLE vvvv
     assert(false);
 #endif // SGCT_HAS_SCALABLE
 
     return res;
 }
+
+#ifdef SGCT_HAS_SCALABLE
+// The mesh used by the EasyBlend SDK to warp the window contents. The SDK uses the OpenGL
+// context, so the mesh has to be destroyed while the context still exists
+struct Window::ScalableMesh {
+    explicit ScalableMesh(const std::filesystem::path& path) {
+        const std::string p = path.string();
+        [[maybe_unused]] const EasyBlendSDKError err =
+            EasyBlendSDK_Initialize(p.c_str(), &mesh);
+        // We already loaded the path in the constructor and verified that it works
+        assert(err == EasyBlendSDK_ERR_S_OK);
+    }
+
+    ScalableMesh(const ScalableMesh&) = delete;
+    ScalableMesh& operator=(const ScalableMesh&) = delete;
+
+    ~ScalableMesh() {
+        EasyBlendSDK_Uninitialize(&mesh);
+    }
+
+    EasyBlendSDK_Mesh mesh = {};
+};
+#else // ^^^^ SGCT_HAS_SCALABLE // !SGCT_HAS_SCALABLE vvvv
+struct Window::ScalableMesh {};
+#endif // SGCT_HAS_SCALABLE
 
 Window::Window(const config::Window& window)
     : _name(window.name.value_or(""))
@@ -732,15 +758,8 @@ void Window::openWindow(GLFWwindow* share, bool isLastWindow) {
 void Window::closeWindow() {
     ZoneScoped;
 
-#ifdef SGCT_HAS_SCALABLE
-    if (_scalableMesh.sdk) {
-        EasyBlendSDK_Uninitialize(
-            reinterpret_cast<EasyBlendSDK_Mesh*>(_scalableMesh.sdk)
-        );
-        delete _scalableMesh.sdk;
-        _scalableMesh.sdk = nullptr;
-    }
-#endif // SGCT_HAS_SCALABLE
+    // Uninitializes the mesh while the OpenGL context still exists
+    _scalableMesh.sdk = nullptr;
 
 #ifdef SGCT_HAS_SPOUT
     if (_spout.handle) {
@@ -898,14 +917,7 @@ void Window::initializeContextSpecific() {
 
 #ifdef SGCT_HAS_SCALABLE
     if (!_scalableMesh.path.empty()) {
-        std::string path = _scalableMesh.path.string();
-        _scalableMesh.sdk = new EasyBlendSDK_Mesh;
-        [[maybe_unused]] EasyBlendSDKError err = EasyBlendSDK_Initialize(
-            path.c_str(),
-            reinterpret_cast<EasyBlendSDK_Mesh*>(_scalableMesh.sdk)
-        );
-        // We already loaded the path in the constructor and verified that it works
-        assert(err == EasyBlendSDK_ERR_S_OK);
+        _scalableMesh.sdk = std::make_unique<ScalableMesh>(_scalableMesh.path);
     }
 #endif // SGCT_HAS_SCALABLE
 }
@@ -1335,9 +1347,7 @@ void Window::swapBuffers(bool takeScreenshot) {
 
 #ifdef SGCT_HAS_SCALABLE
     if (_scalableMesh.sdk) {
-        EasyBlendSDK_TransformInputToOutput(
-            reinterpret_cast<EasyBlendSDK_Mesh*>(_scalableMesh.sdk)
-        );
+        EasyBlendSDK_TransformInputToOutput(&_scalableMesh.sdk->mesh);
     }
 #endif // SGCT_HAS_SCALABLE
 

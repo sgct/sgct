@@ -13,6 +13,7 @@
 
 #include <sgct/glm.h>
 #include <filesystem>
+#include <memory>
 
 namespace sgct {
 
@@ -45,13 +46,19 @@ public:
     void setBytesPerChannel(int bpc);
 
 private:
+    // The data is allocated either by stb_image or with `std::malloc`, and both have to
+    // be released with `stbi_image_free`
+    struct DataDeleter {
+        void operator()(unsigned char* data) const noexcept;
+    };
+
     void freeData();
 
     int _nChannels = 0;
     glm::ivec2 _size = glm::ivec2(0, 0);
     unsigned int _dataSize = 0;
     int _bytesPerChannel = 1;
-    unsigned char* _data = nullptr;
+    std::unique_ptr<unsigned char[], DataDeleter> _data;
 };
 
 } // namespace sgct

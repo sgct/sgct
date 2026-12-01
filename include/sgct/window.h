@@ -461,9 +461,11 @@ private:
     static bool _useSwapGroups;
     static bool _isBarrierActive;
 
-    // ScalableMesh
+    // ScalableMesh. The type wraps the mesh of the EasyBlend SDK and is only defined in
+    // window.cpp, so that the SDK's header is not needed here
+    struct ScalableMesh;
     struct {
-        void* sdk = nullptr;
+        std::unique_ptr<ScalableMesh> sdk;
         std::filesystem::path path;
     } _scalableMesh;
 };

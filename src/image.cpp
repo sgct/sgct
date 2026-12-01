@@ -12,16 +12,18 @@
 #include <sgct/error.h>
 #include <sgct/format.h>
 #include <sgct/log.h>
+#include "defer.h"
 #include <png.h>
 #include <zlib.h>
 #include <algorithm>
 #include <chrono>
 #include <csetjmp>
-#include <cstdio>
 #include <cstdlib>
+#include <fstream>
 #include <stdexcept>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include <stb_image.h>
 #include <stb_image_write.h>
@@ -32,36 +34,53 @@
 
 #define Err(code, msg) Error(Error::Component::Image, code, msg)
 
+namespace {
+    // Called by libpng to write the compressed data into the file stream
+    void PNGCBAPI writePngData(png_structp png, png_bytep data, size_t length) {
+        std::ofstream& file = *static_cast<std::ofstream*>(png_get_io_ptr(png));
+        file.write(
+            reinterpret_cast<const char*>(data),
+            static_cast<std::streamsize>(length)
+        );
+        if (!file.good()) {
+            // Returns to the `setjmp` in Image::save
+            png_error(png, "Failed to write PNG data");
+        }
+    }
+
+    void PNGCBAPI flushPngData(png_structp png) {
+        static_cast<std::ofstream*>(png_get_io_ptr(png))->flush();
+    }
+} // namespace
+
 namespace sgct {
+
+void Image::DataDeleter::operator()(unsigned char* data) const noexcept {
+    stbi_image_free(data);
+}
 
 Image::Image(Image&& rhs) noexcept
     : _nChannels(std::exchange(rhs._nChannels, 0))
     , _size(std::exchange(rhs._size, glm::ivec2(0, 0)))
     , _dataSize(std::exchange(rhs._dataSize, 0))
     , _bytesPerChannel(std::exchange(rhs._bytesPerChannel, 1))
-    , _data(std::exchange(rhs._data, nullptr))
+    , _data(std::move(rhs._data))
 {}
 
 Image& Image::operator=(Image&& rhs) noexcept {
     if (this != &rhs) {
-        freeData();
         _nChannels = std::exchange(rhs._nChannels, 0);
         _size = std::exchange(rhs._size, glm::ivec2(0, 0));
         _dataSize = std::exchange(rhs._dataSize, 0);
         _bytesPerChannel = std::exchange(rhs._bytesPerChannel, 1);
-        _data = std::exchange(rhs._data, nullptr);
+        _data = std::move(rhs._data);
     }
     return *this;
 }
 
-Image::~Image() {
-    freeData();
-}
+Image::~Image() = default;
 
 void Image::freeData() {
-    // The data is either allocated by stb_image or by allocateOrResizeData, both of
-    // which use malloc, so we have to free it with the matching function
-    stbi_image_free(_data);
     _data = nullptr;
     _dataSize = 0;
 }
@@ -75,7 +94,7 @@ void Image::load(const std::filesystem::path& filename) {
     std::string name = filename.string();
 
     stbi_set_flip_vertically_on_load_thread(1);
-    _data = stbi_load(name.c_str(), &_size.x, &_size.y, &_nChannels, 0);
+    _data.reset(stbi_load(name.c_str(), &_size.x, &_size.y, &_nChannels, 0));
     stbi_set_flip_vertically_on_load_thread(0);
     
     if (_data == nullptr) {
@@ -97,7 +116,9 @@ void Image::load(unsigned char* data, int length) {
     freeData();
 
     stbi_set_flip_vertically_on_load_thread(1);
-    _data = stbi_load_from_memory(data, length, &_size.x, &_size.y, &_nChannels, 0);
+    _data.reset(
+        stbi_load_from_memory(data, length, &_size.x, &_size.y, &_nChannels, 0)
+    );
     stbi_set_flip_vertically_on_load_thread(0);
 
     if (_data == nullptr) {
@@ -131,23 +152,20 @@ void Image::save(const std::filesystem::path& filename) {
 
     const double t0 = time();
 
-    std::string f = filename.string();
-    FILE* fp = fopen(f.c_str(), "wb");
-    if (fp == nullptr) {
-        throw Err(9008, std::format("Cannot create PNG file '{}'", f));
+    std::ofstream file = std::ofstream(filename, std::ios::binary);
+    if (!file.good()) {
+        throw Err(9008, std::format("Cannot create PNG file '{}'", filename));
     }
 
-    // Initialize stuff
-    png_structp png = png_create_write_struct(
-        PNG_LIBPNG_VER_STRING,
-        nullptr,
-        nullptr,
-        nullptr
-    );
+    png_structp png =
+        png_create_write_struct(PNG_LIBPNG_VER_STRING, nullptr, nullptr, nullptr);
     if (!png) {
-        fclose(fp);
         throw Err(9009, "Failed to create PNG struct");
     }
+    png_infop info = nullptr;
+    // Everything that is destroyed when leaving this function has to be created before
+    // the `setjmp` below, as an error in libpng jumps back to it
+    defer { png_destroy_write_struct(&png, &info); };
 
     // Compression levels 1-9.
     //   -1 = Default compression
@@ -166,20 +184,10 @@ void Image::save(const std::filesystem::path& filename) {
     png_set_compression_method(png, 8);
     png_set_compression_buffer_size(png, 8192);
 
-    png_infop info = png_create_info_struct(png);
+    info = png_create_info_struct(png);
     if (!info) {
-        png_destroy_write_struct(&png, nullptr);
-        fclose(fp);
         throw Err(9010, "Failed to create PNG info struct");
     }
-
-    if (setjmp(png_jmpbuf(png))) {
-        png_destroy_write_struct(&png, &info);
-        fclose(fp);
-        throw Err(9011, "One of the called PNG functions failed");
-    }
-
-    png_init_io(png, fp);
 
     const int colorType = [](int channels) {
         switch (channels) {
@@ -190,6 +198,20 @@ void Image::save(const std::filesystem::path& filename) {
             default: throw std::logic_error("Unhandled case label");
         }
     }(_nChannels);
+
+    // The image is stored bottom-up, but PNG expects the rows top-down
+    std::vector<png_bytep> rowPtrs(_size.y);
+    const size_t rowSize = static_cast<size_t>(_size.x) * _nChannels * _bytesPerChannel;
+    for (int y = 0; y < _size.y; y++) {
+        const size_t idx = static_cast<size_t>(_size.y) - 1 - static_cast<size_t>(y);
+        rowPtrs[idx] = &_data[y * rowSize];
+    }
+
+    if (setjmp(png_jmpbuf(png))) {
+        throw Err(9011, std::format("Failed to write PNG file '{}'", filename));
+    }
+
+    png_set_write_fn(png, &file, writePngData, flushPngData);
 
     // write header
     png_set_IHDR(
@@ -214,28 +236,24 @@ void Image::save(const std::filesystem::path& filename) {
         png_set_swap(png);
     }
 
-    std::vector<png_bytep> rowPtrs(_size.y);
-    for (int y = 0; y < _size.y; y++) {
-        const size_t idx = static_cast<size_t>(_size.y) - 1 - static_cast<size_t>(y);
-        rowPtrs[idx] = &_data[y * _size.x * _nChannels * _bytesPerChannel];
-    }
     png_write_image(png, rowPtrs.data());
-    rowPtrs.clear();
-
     png_write_end(png, nullptr);
-    png_destroy_write_struct(&png, &info);
-    fclose(fp);
+
+    file.close();
+    if (file.fail()) {
+        throw Err(9011, std::format("Failed to write PNG file '{}'", filename));
+    }
 
     const double t = (time() - t0) * 1000.0;
     Log::Debug(std::format("'{}' was saved successfully ({:.2f} ms)", filename, t));
 }
 
 unsigned char* Image::data() {
-    return _data;
+    return _data.get();
 }
 
 const unsigned char* Image::data() const {
-    return _data;
+    return _data.get();
 }
 
 int Image::channels() const {
@@ -282,7 +300,7 @@ void Image::allocateOrResizeData() {
     }
 
     if (!_data) {
-        _data = static_cast<unsigned char*>(std::malloc(dataSize));
+        _data.reset(static_cast<unsigned char*>(std::malloc(dataSize)));
         if (!_data) {
             throw Err(9004, std::format("Failed to allocate {} bytes", dataSize));
         }

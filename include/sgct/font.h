@@ -16,10 +16,14 @@
 #include <sgct/glm.h>
 #include <unordered_map>
 
-typedef struct FT_LibraryRec_* FT_Library;
-typedef struct FT_GlyphRec_* FT_Glyph;
-typedef struct FT_FaceRec_* FT_Face;
-typedef signed long FT_Fixed;
+// Forward declarations of the FreeType types, which have to match FreeType's definitions
+struct FT_LibraryRec_;
+struct FT_GlyphRec_;
+struct FT_FaceRec_;
+using FT_Library = FT_LibraryRec_*;
+using FT_Glyph = FT_GlyphRec_*;
+using FT_Face = FT_FaceRec_*;
+using FT_Fixed = signed long;
 
 namespace sgct::text {
 

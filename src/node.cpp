@@ -65,13 +65,12 @@ bool Node::closeAllWindows() {
         }
     }
 
-    const size_t counter = std::count_if(
-        _windows.cbegin(),
-        _windows.cend(),
+    const size_t counter = static_cast<size_t>(std::ranges::count_if(
+        _windows,
         [](const std::unique_ptr<Window>& window) {
             return !(window->isVisible() || window->isRenderingWhileHidden());
         }
-    );
+    ));
     return (counter == _windows.size());
 }
 

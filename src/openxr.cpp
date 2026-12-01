@@ -210,9 +210,8 @@ namespace {
             return false;
         }
 
-        return std::any_of(
-            exts.begin(),
-            exts.end(),
+        return std::ranges::any_of(
+            exts,
             [extension](const XrExtensionProperties& e) {
                 return extension == e.extensionName;
             }
@@ -828,9 +827,8 @@ namespace {
             &queueFamilyCount,
             queueFamilies.data()
         );
-        const auto queueIt = std::find_if(
-            queueFamilies.begin(),
-            queueFamilies.end(),
+        const auto queueIt = std::ranges::find_if(
+            queueFamilies,
             [](const VkQueueFamilyProperties& family) {
                 return (family.queueFlags & VK_QUEUE_GRAPHICS_BIT) != 0;
             }
@@ -1065,8 +1063,7 @@ namespace {
                 GL_RGBA16
             };
             for (int64_t preferredFormat : PreferredFormats) {
-                auto it = std::find(formats.begin(), formats.end(), preferredFormat);
-                if (it != formats.end()) {
+                if (std::ranges::contains(formats, preferredFormat)) {
                     return preferredFormat;
                 }
             }
@@ -1080,8 +1077,7 @@ namespace {
                 VK_FORMAT_B8G8R8A8_UNORM
             };
             for (int64_t preferredFormat : PreferredFormats) {
-                auto it = std::find(formats.begin(), formats.end(), preferredFormat);
-                if (it != formats.end()) {
+                if (std::ranges::contains(formats, preferredFormat)) {
                     return preferredFormat;
                 }
             }

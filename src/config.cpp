@@ -25,13 +25,14 @@
 #include <array>
 #include <cassert>
 #include <cmath>
+#include <concepts>
 #include <cstring>
 #include <exception>
 #include <fstream>
-#include <functional>
 #include <iterator>
-#include <numeric>
+#include <ranges>
 #include <sstream>
+#include <string_view>
 
 #define Err(code, msg) sgct::Error(sgct::Error::Component::Config, code, msg)
 
@@ -64,9 +65,8 @@ namespace sgct::config {
 
 void simplifyIpAddress(std::string& address) {
     // First convert the address into lowercase characters
-    std::transform(
-        address.cbegin(),
-        address.cend(),
+    std::ranges::transform(
+        address,
         address.begin(),
         [](char c) { return static_cast<char>(::tolower(c)); }
     );
@@ -130,19 +130,19 @@ void validateTracker(const Tracker& t) {
         if (d.name.empty()) {
             throw Err(1030, "Device name must not be empty");
         }
-        if (!std::all_of(d.sensors.begin(), d.sensors.end(), validateAddress)) {
+        if (!std::ranges::all_of(d.sensors, validateAddress)) {
             throw Err(1031, "VRPN address for sensors must not be empty");
 
         }
-        if (!std::all_of(d.buttons.begin(), d.buttons.end(), validateAddress)) {
+        if (!std::ranges::all_of(d.buttons, validateAddress)) {
             throw Err(1032, "VRPN address for buttons must not be empty");
 
         }
-        if (!std::all_of(d.axes.begin(), d.axes.end(), validateAddress)) {
+        if (!std::ranges::all_of(d.axes, validateAddress)) {
             throw Err(1033, "VRPN address for axes must not be empty");
         }
     };
-    std::for_each(t.devices.begin(), t.devices.end(), validateDevice);
+    std::ranges::for_each(t.devices, validateDevice);
 }
 
 void validateProjection(const PlanarProjection& p) {
@@ -248,7 +248,7 @@ void validateWindow(const Window& w) {
     if (w.name && w.name->empty()) {
         throw Err(1100, "Window name must not be empty");
     }
-    if (std::any_of(w.tags.begin(), w.tags.end(), std::mem_fn(&std::string::empty))) {
+    if (std::ranges::any_of(w.tags, std::ranges::empty)) {
         throw Err(1101, "Empty tags are not allowed for windows");
     }
 
@@ -290,7 +290,7 @@ void validateNode(const Node& n) {
             throw Err(1107, "Window id must be non-negative and unique");
         }
 
-        if (std::find(usedIds.begin(), usedIds.end(), win.id) != usedIds.end()) {
+        if (std::ranges::contains(usedIds, win.id)) {
             throw Err(
                 1107,
                 std::format(
@@ -306,11 +306,7 @@ void validateNode(const Node& n) {
             if (*win.blitWindowId < 0) {
                 throw Err(1108, "BlitWindowId must be between 0 and 127");
             }
-            auto it = std::find_if(
-                n.windows.cbegin(), n.windows.cend(),
-                [id = *win.blitWindowId](const Window& w) { return w.id == id; }
-            );
-            if (it == n.windows.cend()) {
+            if (!std::ranges::contains(n.windows, *win.blitWindowId, &Window::id)) {
                 throw Err(
                     1109,
                     std::format(
@@ -347,8 +343,8 @@ void validateCluster(const Cluster& c) {
     }
 
     const int nDefaultUsers = static_cast<int>(
-        std::count_if(
-            c.users.cbegin(), c.users.cend(),
+        std::ranges::count_if(
+            c.users,
             [](const User& user) { return !user.name.has_value(); }
         )
     );
@@ -357,36 +353,27 @@ void validateCluster(const Cluster& c) {
         throw Err(1123, "More than one unnamed users specified");
     }
 
-    std::for_each(c.users.cbegin(), c.users.cend(), validateUser);
+    std::ranges::for_each(c.users, validateUser);
     // Check for mutually exclusive user names
-    std::vector<std::string> usernames;
-    std::transform(
-        c.users.cbegin(),
-        c.users.cend(),
-        std::back_inserter(usernames),
-        [](const User& user) { return user.name.value_or(""); }
-    );
-    std::sort(usernames.begin(), usernames.end());
-    if (std::adjacent_find(usernames.begin(), usernames.end()) != usernames.end()) {
+    std::vector<std::string> usernames = c.users |
+        std::views::transform([](const User& user) { return user.name.value_or(""); }) |
+        std::ranges::to<std::vector>();
+    std::ranges::sort(usernames);
+    if (std::ranges::adjacent_find(usernames) != usernames.end()) {
         throw Err(1124, "No two users can have the same name");
     }
 
 
-    std::for_each(c.trackers.cbegin(), c.trackers.cend(), validateTracker);
+    std::ranges::for_each(c.trackers, validateTracker);
 
     // Check that all trackers specified in the users are valid tracker names
-    const bool foundAllTrackers = std::all_of(
-        c.users.cbegin(),
-        c.users.cend(),
-        [ts = c.trackers](const User& user) {
+    const bool foundAllTrackers = std::ranges::all_of(
+        c.users,
+        [&ts = c.trackers](const User& user) {
             if (!user.tracking) {
                 return true;
             }
-            return std::find_if(
-                ts.cbegin(),
-                ts.cend(),
-                [t = *user.tracking](const Tracker& tr) { return tr.name == t.tracker; }
-            ) != ts.cend();
+            return std::ranges::contains(ts, user.tracking->tracker, &Tracker::name);
         }
     );
     if (!foundAllTrackers) {
@@ -397,10 +384,9 @@ void validateCluster(const Cluster& c) {
     }
 
     // Check that all devices specified in the users are valid device names
-    const bool allDevicesValid = std::all_of(
-        c.users.cbegin(),
-        c.users.cend(),
-        [ts = c.trackers](const User& user) {
+    const bool allDevicesValid = std::ranges::all_of(
+        c.users,
+        [&ts = c.trackers](const User& user) {
             if (!user.tracking) {
                 // If we don't have tracking configured, this user is perfectly valid
                 return true;
@@ -408,23 +394,16 @@ void validateCluster(const Cluster& c) {
             // Lets find the tracker that this user is linked to. We know that it has to
             // exist as we checked the correct mapping between user and Tracker in the
             // previous step in this validation. A little assert doesn't hurt though
-            const auto it = std::find_if(
-                ts.cbegin(),
-                ts.cend(),
-                [t = *user.tracking](const Tracker& tr) { return tr.name == t.tracker; }
-            );
+            const auto it = std::ranges::find(ts, user.tracking->tracker, &Tracker::name);
             assert(it != ts.cend());
 
-            const Tracker& tr = *it;
             // See if the device that was specified is acually part of the tracker that
             // was specified for the user
-            return std::find_if(
-                tr.devices.cbegin(),
-                tr.devices.cend(),
-                [&user](const Tracker::Device& dev) {
-                    return dev.name == user.tracking->device;
-                }
-            ) != tr.devices.cend();
+            return std::ranges::contains(
+                it->devices,
+                user.tracking->device,
+                &Tracker::Device::name
+            );
         }
     );
     if (!allDevicesValid) {
@@ -434,7 +413,7 @@ void validateCluster(const Cluster& c) {
     if (c.nodes.empty()) {
         throw Err(1127, "Configuration must contain at least one node");
     }
-    std::for_each(c.nodes.cbegin(), c.nodes.cend(), validateNode);
+    std::ranges::for_each(c.nodes, validateNode);
 }
 
 void validateGeneratorVersion(const GeneratorVersion&) {}
@@ -581,16 +560,16 @@ namespace {
 
     constexpr int8_t InvalidWindowIndex = std::numeric_limits<int8_t>::min();
 
-    template <typename T> struct is_optional : std::false_type {};
-    template <typename T> struct is_optional<std::optional<T>> : std::true_type {};
+    template <typename T>
+    concept IsOptional = std::same_as<T, std::optional<typename T::value_type>>;
 
-    template <typename T> struct is_vector : std::false_type {};
-    template <typename T> struct is_vector<std::vector<T>> : std::true_type {};
+    template <typename T>
+    concept IsVector = std::same_as<T, std::vector<typename T::value_type>>;
 
     template <typename T>
     void parseValue(const nlohmann::json& j, std::string_view key, T& res) {
         if (auto it = j.find(key);  it != j.end()) {
-            if constexpr (is_optional<T>::value) {
+            if constexpr (IsOptional<T>) {
                 res = it->get<typename T::value_type>();
             }
             else {
@@ -598,10 +577,10 @@ namespace {
             }
         }
         else {
-            if constexpr (is_optional<T>::value) {
+            if constexpr (IsOptional<T>) {
                 res = std::nullopt;
             }
-            else if constexpr (is_vector<T>::value) {
+            else if constexpr (IsVector<T>) {
                 res = T();
             }
             else {

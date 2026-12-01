@@ -166,9 +166,8 @@ NetworkManager::NetworkManager(NetworkMode nm,
 
     std::string hostName = Buffer.data();
     // Add hostname and adress in lower case
-    std::transform(
-        hostName.cbegin(),
-        hostName.cend(),
+    std::ranges::transform(
+        hostName,
         hostName.begin(),
         [](char c) { return static_cast<char>(::tolower(c)); }
     );
@@ -206,9 +205,8 @@ NetworkManager::NetworkManager(NetworkMode nm,
     freeaddrinfo(info);
 
     for (std::string& dns : dnsNames) {
-        std::transform(
-            dns.cbegin(),
-            dns.cend(),
+        std::ranges::transform(
+            dns,
             dns.begin(),
             [](char c) { return static_cast<char>(::tolower(c)); }
         );
@@ -449,11 +447,9 @@ std::optional<std::pair<double, double>> NetworkManager::sync(SyncMode sm) const
 }
 
 bool NetworkManager::isSyncComplete() const {
-    const unsigned int counter = static_cast<unsigned int>(std::count_if(
-        _syncConnections.cbegin(),
-        _syncConnections.cend(),
-        std::mem_fn(&Network::isUpdated)
-    ));
+    const unsigned int counter = static_cast<unsigned int>(
+        std::ranges::count_if(_syncConnections, &Network::isUpdated)
+    );
     return (counter == _nActiveSyncConnections);
 }
 
@@ -564,14 +560,14 @@ void NetworkManager::updateConnectionStatus(Network& connection) {
                     continue;
                 }
                 std::array<char, Network::HeaderSize> data = {};
-                std::fill(data.begin(), data.end(), Network::DefaultId);
+                std::ranges::fill(data, Network::DefaultId);
                 data[0] = Network::ConnectedId;
                 syncConnection->sendData(&data, Network::HeaderSize);
             }
             for (Network* dataConnection : _dataTransferConnections) {
                 if (dataConnection->isConnected()) {
                     std::array<char, Network::HeaderSize> data = {};
-                    std::fill(data.begin(), data.end(), Network::DefaultId);
+                    std::ranges::fill(data, Network::DefaultId);
                     data[0] = Network::ConnectedId;
                     dataConnection->sendData(&data, Network::HeaderSize);
                 }
@@ -652,8 +648,7 @@ void NetworkManager::addConnection(int port, std::string address,
 bool NetworkManager::matchesAddress(std::string_view address) const {
     ZoneScoped;
 
-    const auto it = std::find(_localAddresses.cbegin(), _localAddresses.cend(), address);
-    return it != _localAddresses.cend();
+    return std::ranges::contains(_localAddresses, address);
 }
 
 bool NetworkManager::isComputerServer() const {

@@ -188,13 +188,13 @@ Buffer generateOBJMesh(const std::filesystem::path& path) {
             faces.emplace_back(f);
         }
         else if (first == "vn") {
-            if (std::find(reported.begin(), reported.end(), "vn") == reported.end()) {
+            if (!std::ranges::contains(reported, "vn")) {
                 Log::Warning(std::format("Ignoring normals in mesh '{}'", path));
                 reported.emplace_back("vn");
             }
         }
         else if (first == "vp") {
-            if (std::find(reported.begin(), reported.end(), "vp") == reported.end()) {
+            if (!std::ranges::contains(reported, "vp")) {
                 Log::Warning(std::format(
                     "Ignoring parameter space values in mesh '{}'", path
                 ));
@@ -202,19 +202,19 @@ Buffer generateOBJMesh(const std::filesystem::path& path) {
             }
         }
         else if (first == "l") {
-            if (std::find(reported.begin(), reported.end(), "l") == reported.end()) {
+            if (!std::ranges::contains(reported, "l")) {
                 Log::Warning(std::format("Ignoring line elements in mesh '{}'", path));
                 reported.emplace_back("l");
             }
         }
         else if (first == "mtllib") {
-            if (std::find(reported.begin(), reported.end(), "mtllib") == reported.end()) {
+            if (!std::ranges::contains(reported, "mtllib")) {
                 Log::Warning(std::format("Ignoring material library in mesh '{}'", path));
                 reported.emplace_back("mtllib");
             }
         }
         else if (first == "usemtl") {
-            if (std::find(reported.begin(), reported.end(), "usemtl") == reported.end()) {
+            if (!std::ranges::contains(reported, "usemtl")) {
                 Log::Warning(std::format(
                     "Ignoring material specification in mesh '{}'", path
                 ));
@@ -222,7 +222,7 @@ Buffer generateOBJMesh(const std::filesystem::path& path) {
             }
         }
         else if (first == "o") {
-            if (std::find(reported.begin(), reported.end(), "o") == reported.end()) {
+            if (!std::ranges::contains(reported, "o")) {
                 Log::Warning(std::format(
                     "Ignoring object specification in mesh '{}'", path
                 ));
@@ -230,7 +230,7 @@ Buffer generateOBJMesh(const std::filesystem::path& path) {
             }
         }
         else if (first == "g") {
-            if (std::find(reported.begin(), reported.end(), "g") == reported.end()) {
+            if (!std::ranges::contains(reported, "g")) {
                 Log::Warning(std::format(
                     "Ignoring object group specification in mesh '{}'", path
                 ));
@@ -238,7 +238,7 @@ Buffer generateOBJMesh(const std::filesystem::path& path) {
             }
         }
         else if (first == "s") {
-            if (std::find(reported.begin(), reported.end(), "s") == reported.end()) {
+            if (!std::ranges::contains(reported, "s")) {
                 Log::Warning(std::format(
                     "Ignoring shading specification in mesh '{}'", path
                 ));
@@ -246,7 +246,7 @@ Buffer generateOBJMesh(const std::filesystem::path& path) {
             }
         }
         else {
-            if (std::find(reported.begin(), reported.end(), first) == reported.end()) {
+            if (!std::ranges::contains(reported, first)) {
                 Log::Warning(std::format(
                     "Encounted unsupported value type '{}' in mesh '{}'", first, path
                 ));

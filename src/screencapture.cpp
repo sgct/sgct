@@ -16,7 +16,6 @@
 #include <sgct/opengl.h>
 #include <sgct/profiling.h>
 #include <sgct/window.h>
-#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstring>
@@ -243,7 +242,6 @@ std::string ScreenCapture::createFilename(uint64_t frameNumber) {
     }(_eyeIndex);
 
     std::array<char, 6> Buffer = {};
-    std::fill(Buffer.begin(), Buffer.end(), '\0');
     std::format_to_n(Buffer.data(), Buffer.size(), "{:06}", frameNumber);
 
     std::filesystem::path file;

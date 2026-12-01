@@ -19,7 +19,12 @@
 #include <sgct/profiling.h>
 #include <sgct/user.h>
 #include <glm/gtx/euler_angles.hpp>
+#include <algorithm>
+#include <array>
 #include <fstream>
+#include <span>
+#include <string_view>
+#include <type_traits>
 #include <vector>
 
 #define Err(code, msg) sgct::Error(sgct::Error::Component::SCISS, code, msg)
@@ -51,6 +56,25 @@ namespace {
         float fovLeft = 20.f;
         float fovRight = 20.f;
     };
+
+    /**
+     * Reads the binary representation of \p values from the \p file and returns whether
+     * the read was successful.
+     */
+    template <typename T, size_t Extent>
+    bool readValues(std::ifstream& file, std::span<T, Extent> values) {
+        static_assert(std::is_trivially_copyable_v<T>);
+        file.read(
+            reinterpret_cast<char*>(values.data()),
+            static_cast<std::streamsize>(values.size_bytes())
+        );
+        return file.good();
+    }
+
+    template <typename T>
+    bool readValue(std::ifstream& file, T& value) {
+        return readValues(file, std::span(&value, 1));
+    }
 } // namespace
 
 namespace sgct::correction {
@@ -68,18 +92,15 @@ Buffer generateScissMesh(const std::filesystem::path& path, BaseViewport& parent
         throw Err(2070, std::format("Failed to open '{}'", path));
     }
 
-    char fileID[3];
-    file.read(fileID, 3 * sizeof(char));
-
-    // Check fileID
-    if (!file.good() || fileID[0] != 'S' || fileID[1] != 'G' || fileID[2] != 'C') {
+    std::array<char, 3> fileID = {};
+    const bool hasFileId = readValues(file, std::span(fileID));
+    if (!hasFileId || std::string_view(fileID.data(), fileID.size()) != "SGC") {
         throw Err(2071, std::format("Incorrect file id in file '{}'", path));
     }
 
     // Read file version
     uint8_t fileVersion = 0;
-    file.read(reinterpret_cast<char*>(&fileVersion), sizeof(uint8_t));
-    if (!file.good()) {
+    if (!readValue(file, fileVersion)) {
         throw Err(2072, std::format("Error parsing file version from file '{}'", path));
     }
 
@@ -87,8 +108,7 @@ Buffer generateScissMesh(const std::filesystem::path& path, BaseViewport& parent
 
     // Read mapping type
     unsigned int type = 0;
-    file.read(reinterpret_cast<char*>(&type), sizeof(unsigned int));
-    if (!file.good()) {
+    if (!readValue(file, type)) {
         throw Err(2073, std::format("Error parsing type from file '{}'", path));
     }
 
@@ -98,8 +118,7 @@ Buffer generateScissMesh(const std::filesystem::path& path, BaseViewport& parent
 
     // Read viewdata
     SCISSViewData viewData;
-    file.read(reinterpret_cast<char*>(&viewData), sizeof(SCISSViewData));
-    if (!file.good()) {
+    if (!readValue(file, viewData)) {
         throw Err(2074, std::format("Error parsing view data from file '{}'", path));
     }
 
@@ -128,9 +147,8 @@ Buffer generateScissMesh(const std::filesystem::path& path, BaseViewport& parent
     ));
 
     // Read number of vertices
-    unsigned int size[2];
-    file.read(reinterpret_cast<char*>(size), 2 * sizeof(unsigned int));
-    if (!file.good()) {
+    std::array<unsigned int, 2> size = {};
+    if (!readValues(file, std::span(size))) {
         throw Err(2075, std::format("Error parsing file '{}'", path));
     }
 
@@ -147,11 +165,7 @@ Buffer generateScissMesh(const std::filesystem::path& path, BaseViewport& parent
     }
     // Read vertices
     std::vector<SCISSTexturedVertex> texturedVertexList(nVertices);
-    file.read(
-        reinterpret_cast<char*>(texturedVertexList.data()),
-        nVertices * sizeof(SCISSTexturedVertex)
-    );
-    if (!file.good()) {
+    if (!readValues(file, std::span(texturedVertexList))) {
         throw Err(
             2076,
             std::format("Error parsing vertices from file '{}'", path)
@@ -160,8 +174,7 @@ Buffer generateScissMesh(const std::filesystem::path& path, BaseViewport& parent
 
     // Read number of indices
     unsigned int nIndices = 0;
-    file.read(reinterpret_cast<char*>(&nIndices), sizeof(unsigned int));
-    if (!file.good()) {
+    if (!readValue(file, nIndices)) {
         throw Err(2077, std::format("Error parsing indices from file '{}'", path));
     }
     Log::Debug(std::format("Number of indices: {}", nIndices));
@@ -169,11 +182,7 @@ Buffer generateScissMesh(const std::filesystem::path& path, BaseViewport& parent
     // Read faces
     if (nIndices > 0) {
         buf.indices.resize(nIndices);
-        file.read(
-            reinterpret_cast<char*>(buf.indices.data()),
-            nIndices * sizeof(unsigned int)
-        );
-        if (!file.good()) {
+        if (!readValues(file, std::span(buf.indices))) {
             throw Err(
                 2078,
                 std::format("Error parsing faces from file '{}'", path)

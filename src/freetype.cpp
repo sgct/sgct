@@ -17,8 +17,10 @@
 #include <sgct/opengl.h>
 #include <sgct/shaderprogram.h>
 #include <sgct/window.h>
-#include <sstream>
-#include <utility>
+#include <ranges>
+#include <string>
+#include <string_view>
+#include <vector>
 
 namespace {
     glm::mat4 setupOrthoMat(const sgct::Window& win, const sgct::BaseViewport& vp) {
@@ -28,19 +30,16 @@ namespace {
         return glm::ortho(0.f, size.x * res.x * scale.x, 0.f, size.y * res.y * scale.y);
     }
 
-    std::vector<std::string> split(std::string str, char delimiter) {
-        std::stringstream ss(std::move(str));
-        std::string part;
-
-        std::vector<std::string> tmpVec;
-        while (getline(ss, part, delimiter)) {
-            tmpVec.push_back(part);
-        }
-
-        return tmpVec;
+    std::vector<std::string> split(std::string_view str, char delimiter) {
+        return std::views::split(str, delimiter) |
+            std::ranges::to<std::vector<std::string>>();
     }
 
     float getLineWidth(sgct::text::Font& font, const std::string& line) {
+        if (line.empty()) {
+            return 0.f;
+        }
+
         // figure out width
         float lineWidth = 0.f;
         for (size_t j = 0; j < line.length() - 1; j++) {
@@ -66,7 +65,7 @@ void print(const Window& window, const BaseViewport& viewport, Font& font, Align
         return;
     }
 
-    std::vector<std::string> lines = split(std::move(text), '\n');
+    const std::vector<std::string> lines = split(text, '\n');
     const glm::mat4 orthoMatrix = setupOrthoMat(window, viewport);
 
     const float h = font.height() * 1.59f;

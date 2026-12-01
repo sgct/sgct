@@ -234,7 +234,7 @@ void StatisticsRenderer::update() {
     auto updateHist = [](std::array<int, Histogram::Bins>& hValues,
                          const std::array<double, Histogram::Bins>& sValues, double scale)
     {
-        std::fill(hValues.begin(), hValues.end(), 0);
+        std::ranges::fill(hValues, 0);
 
         for (const double d : sValues) {
             // Convert from d into [0, 1];  0 for d=0  and 1 for d=MaxHistogramValue
@@ -244,7 +244,7 @@ void StatisticsRenderer::update() {
             hValues[bin] += 1;
         }
 
-        return *std::max_element(hValues.cbegin(), hValues.cend());
+        return std::ranges::max(hValues);
     };
     auto& h = _histogram;
     h.maxBinValue.frametimes =

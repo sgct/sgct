@@ -21,7 +21,9 @@
 #include <string>
 #include <utility>
 
-typedef struct FT_LibraryRec_* FT_Library;
+// Forward declaration of the FreeType type, which has to match FreeType's definition
+struct FT_LibraryRec_;
+using FT_Library = FT_LibraryRec_*;
 
 namespace sgct::text {
 

@@ -15,7 +15,6 @@
 #include <sgct/profiling.h>
 #include <sgct/user.h>
 #include <algorithm>
-#include <functional>
 #include <stdexcept>
 #include <utility>
 
@@ -35,7 +34,7 @@ void ClusterManager::create(const config::Cluster& cluster, int clusterID) {
 
     _instance = new ClusterManager(cluster, clusterID);
     // The users must be handled before the nodes due to the nodes depending on the users
-    for (config::User u : cluster.users) {
+    for (const config::User& u : cluster.users) {
         ZoneScopedN("Create User");
 
         auto usr = std::make_unique<User>(u);
@@ -99,20 +98,12 @@ User& ClusterManager::defaultUser() {
 }
 
 User* ClusterManager::user(std::string_view name) {
-    const auto it = std::find_if(
-        _users.cbegin(),
-        _users.cend(),
-        [&name](const std::unique_ptr<User>& user) { return user->name() == name; }
-    );
+    const auto it = std::ranges::find(_users, name, &User::name);
     return it != _users.cend() ? it->get() : nullptr;
 }
 
 User* ClusterManager::trackedUser() {
-    const auto it = std::find_if(
-        _users.cbegin(),
-        _users.cend(),
-        std::mem_fn(&User::isTracked)
-    );
+    const auto it = std::ranges::find_if(_users, &User::isTracked);
     return it != _users.cend() ? it->get() : nullptr;
 }
 

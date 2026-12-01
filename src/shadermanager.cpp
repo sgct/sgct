@@ -59,12 +59,7 @@ void ShaderManager::addShaderProgram(std::string name, std::string_view vertexSr
 }
 
 bool ShaderManager::removeShaderProgram(std::string_view name) {
-    const auto shaderIt = std::find_if(
-        _shaderPrograms.begin(),
-        _shaderPrograms.end(),
-        [name](const ShaderProgram& prg) { return prg.name() == name; }
-    );
-
+    const auto shaderIt = std::ranges::find(_shaderPrograms, name, &ShaderProgram::name);
     if (shaderIt == _shaderPrograms.end()) {
         Log::Warning(
             std::format("Unable to remove shader program '{}': Not found", name)
@@ -79,11 +74,7 @@ bool ShaderManager::removeShaderProgram(std::string_view name) {
 }
 
 const ShaderProgram& ShaderManager::shaderProgram(std::string_view name) const {
-    const auto shaderIt = std::find_if(
-        _shaderPrograms.cbegin(),
-        _shaderPrograms.cend(),
-        [name](const ShaderProgram& prg) { return prg.name() == name; }
-    );
+    const auto shaderIt = std::ranges::find(_shaderPrograms, name, &ShaderProgram::name);
     if (shaderIt == _shaderPrograms.end()) {
         throw Err(7001, std::format("Could not find shader with name '{}'", name));
     }
@@ -91,13 +82,7 @@ const ShaderProgram& ShaderManager::shaderProgram(std::string_view name) const {
 }
 
 bool ShaderManager::shaderProgramExists(std::string_view name) const {
-    const auto exists = std::find_if(
-        _shaderPrograms.cbegin(),
-        _shaderPrograms.cend(),
-        [name](const ShaderProgram& prg) { return prg.name() == name; }
-    );
-
-    return exists != _shaderPrograms.cend();
+    return std::ranges::contains(_shaderPrograms, name, &ShaderProgram::name);
 }
 
 } // namespace sgct

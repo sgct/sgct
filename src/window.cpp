@@ -27,7 +27,6 @@
 #include <algorithm>
 #include <array>
 #include <cassert>
-#include <functional>
 #include <stdexcept>
 #include <tuple>
 #include <utility>
@@ -889,10 +888,9 @@ void Window::initializeContextSpecific() {
     ZoneScoped;
 
     makeOpenGLContextCurrent();
-    std::for_each(_viewports.begin(), _viewports.end(), std::mem_fn(&Viewport::loadData));
-    _hasAnyMasks = std::any_of(
-        _viewports.cbegin(),
-        _viewports.cend(),
+    std::ranges::for_each(_viewports, &Viewport::loadData);
+    _hasAnyMasks = std::ranges::any_of(
+        _viewports,
         [](const std::unique_ptr<Viewport>& vp) {
             return vp->hasBlendMaskTexture() || vp->hasBlackLevelMaskTexture();
         }
@@ -1116,7 +1114,7 @@ void Window::renderFBOTexture() {
         glBindTextureUnit(1, _frameBufferTextures.rightEye);
 
         _stereo.bind();
-        std::for_each(vps.begin(), vps.end(), std::mem_fn(&Viewport::renderWarpMesh));
+        std::ranges::for_each(vps, &Viewport::renderWarpMesh);
     }
     else {
         glBindTextureUnit(0, _frameBufferTextures.leftEye);
@@ -1124,7 +1122,7 @@ void Window::renderFBOTexture() {
         maskShaderSet = true;
 
         _fboQuad.bind();
-        std::for_each(vps.begin(), vps.end(), std::mem_fn(&Viewport::renderWarpMesh));
+        std::ranges::for_each(vps, &Viewport::renderWarpMesh);
 
         // Render right eye in active stereo mode
         if (_stereoMode == Window::StereoMode::Active) {
@@ -1138,7 +1136,7 @@ void Window::renderFBOTexture() {
             );
 
             glBindTextureUnit(0, _frameBufferTextures.rightEye);
-            std::for_each(vps.begin(), vps.end(), std::mem_fn(&Viewport::renderWarpMesh));
+            std::ranges::for_each(vps, &Viewport::renderWarpMesh);
         }
     }
 
@@ -1454,7 +1452,7 @@ void Window::setTags(std::vector<std::string> tags) {
 }
 
 bool Window::hasTag(std::string_view tag) const {
-    return std::find(_tags.cbegin(), _tags.cend(), tag) != _tags.cend();
+    return std::ranges::contains(_tags, tag);
 }
 
 void Window::setVisible(bool state) {
@@ -1797,13 +1795,7 @@ void Window::renderViewports(FrustumMode frustum, Eye eye) const {
             if (_blitWindowId >= 0) {
                 const std::vector<std::unique_ptr<Window>>& wins =
                     Engine::instance().windows();
-                auto it = std::find_if(
-                    wins.cbegin(),
-                    wins.cend(),
-                    [id = _blitWindowId](const std::unique_ptr<Window>& w) {
-                        return w->id() == id;
-                    }
-                );
+                auto it = std::ranges::find(wins, _blitWindowId, &Window::id);
                 assert(it != wins.cend());
                 blitWindowViewport(**it, *vp, frustum);
             }
@@ -1842,13 +1834,7 @@ void Window::renderViewports(FrustumMode frustum, Eye eye) const {
     }
     else if (_blitWindowId != -1) {
         const std::vector<std::unique_ptr<Window>>& wins = Engine::instance().windows();
-        auto it = std::find_if(
-            wins.cbegin(),
-            wins.cend(),
-            [id = _blitWindowId](const std::unique_ptr<Window>& w) {
-                return w->id() == id;
-            }
-        );
+        auto it = std::ranges::find(wins, _blitWindowId, &Window::id);
         assert(it != wins.cend());
         const Window& srcWin = **it;
 

@@ -25,9 +25,9 @@
 #include <sgct/statisticsrenderer.h>
 #include <sgct/texturemanager.h>
 #include <sgct/version.h>
+#include <algorithm>
 #include <chrono>
 #include <iostream>
-#include <iterator>
 #include <limits>
 #include <numeric>
 #include <mutex>
@@ -83,12 +83,12 @@ namespace {
     }
 
     void addValue(std::array<double, Engine::Statistics::HistoryLength>& a, double v) {
-        std::rotate(std::rbegin(a), std::rbegin(a) + 1, std::rend(a));
+        std::shift_right(a.begin(), a.end(), 1);
         a[0] = v;
     }
 
     Window* openXRWindow(const std::vector<std::unique_ptr<Window>>& windows) {
-        auto it = std::ranges::find_if(windows, std::mem_fn(&Window::isOpenXREnabled));
+        auto it = std::ranges::find_if(windows, &Window::isOpenXREnabled);
         return it != windows.end() ? it->get() : nullptr;
     }
 
@@ -137,11 +137,9 @@ double Engine::Statistics::dt() const {
 
 double Engine::Statistics::avgDt() const {
     const double accFT = std::accumulate(frametimes.begin(), frametimes.end(), 0.0);
-    const int nValues = static_cast<int>(std::count_if(
-        frametimes.cbegin(),
-        frametimes.cend(),
-        [](double d) { return d != 0.0; }
-    ));
+    const int nValues = static_cast<int>(
+        std::ranges::count_if(frametimes, [](double d) { return d != 0.0; })
+    );
     // The history is not filled in the first frames. The entries that have not been set
     // are 0 and thus do not contribute to the sum
     return nValues > 0 ? accFT / nValues : 0.0;
@@ -159,7 +157,7 @@ double Engine::Statistics::minDt() const {
 }
 
 double Engine::Statistics::maxDt() const {
-    return *std::max_element(frametimes.begin(), frametimes.end());
+    return std::ranges::max(frametimes);
 }
 
 Engine* Engine::_instance = nullptr;
@@ -369,11 +367,8 @@ void Engine::initialize() {
     const Node& thisNode = ClusterManager::instance().thisNode();
     const std::vector<std::unique_ptr<Window>>& windows = thisNode.windows();
 
-    bool needsCompatProfile = std::any_of(
-        windows.cbegin(),
-        windows.cend(),
-        std::mem_fn(&Window::needsCompatibilityProfile)
-    );
+    const bool needsCompatProfile =
+        std::ranges::any_of(windows, &Window::needsCompatibilityProfile);
 
     glfwWindowHint(
         GLFW_OPENGL_PROFILE,
@@ -428,7 +423,7 @@ void Engine::initialize() {
     // Window resolution may have been set by the config. However, it only sets a pending
     // resolution, so it needs to apply it using the same routine as in the end of a frame
     const std::vector<std::unique_ptr<Window>>& wins = thisNode.windows();
-    std::for_each(wins.cbegin(), wins.cend(), std::mem_fn(&Window::updateResolutions));
+    std::ranges::for_each(wins, &Window::updateResolutions);
 
     // If a single node, skip syncing
     if (ClusterManager::instance().numberOfNodes() == 1) {
@@ -542,7 +537,7 @@ void Engine::initialize() {
         _initOpenGLFn(share);
     }
 
-    std::for_each(wins.cbegin(), wins.cend(), std::mem_fn(&Window::initialize));
+    std::ranges::for_each(wins, &Window::initialize);
 
     updateFrustums();
 
@@ -578,11 +573,7 @@ void Engine::initialize() {
     Window::setBarrier(true);
     Window::resetSwapGroupFrameNumber();
 
-    std::for_each(
-        wins.cbegin(),
-        wins.cend(),
-        std::mem_fn(&Window::initializeContextSpecific)
-    );
+    std::ranges::for_each(wins, &Window::initializeContextSpecific);
 }
 
 Engine::~Engine() {
@@ -625,7 +616,7 @@ Engine::~Engine() {
     // There might not be any thisNode as its creation might have failed
     if (hasNode) {
         const std::vector<std::unique_ptr<Window>>& wins = cm.thisNode().windows();
-        std::for_each(wins.cbegin(), wins.cend(), std::mem_fn(&Window::closeWindow));
+        std::ranges::for_each(wins, &Window::closeWindow);
     }
 
 #ifdef SGCT_HAS_OPENXR
@@ -845,7 +836,7 @@ void Engine::exec() {
         }
 
         frameLockPreStage();
-        std::for_each(wins.cbegin(), wins.cend(), std::mem_fn(&Window::update));
+        std::ranges::for_each(wins, &Window::update);
         Window::makeSharedContextCurrent();
 
         if (_postSyncPreDrawFn) [[likely]] {
@@ -876,8 +867,8 @@ void Engine::exec() {
         }
 
         // Render Viewports / Draw
-        std::for_each(wins.cbegin(), wins.cend(), std::mem_fn(&Window::draw));
-        std::for_each(wins.cbegin(), wins.cend(), std::mem_fn(&Window::renderFBOTexture));
+        std::ranges::for_each(wins, &Window::draw);
+        std::ranges::for_each(wins, &Window::renderFBOTexture);
 
         Window::makeSharedContextCurrent();
 
@@ -951,15 +942,11 @@ void Engine::exec() {
             // extra work. Same thing if we want to take a screenshot of all windows,
             // meaning that the _takeScreenshotIds list is empty
             if (shouldTakeScreenshot && !_shouldTakeScreenshotIds.empty()) {
-                auto it = std::find(
-                    _shouldTakeScreenshotIds.cbegin(),
-                    _shouldTakeScreenshotIds.cend(),
-                    window->id()
-                );
                 // If the window id is in the list of ids, then we want to take a
                 // screenshot. We already checked that `shouldTakeScreenshot` is true in
                 // the if statement above
-                shouldTakeScreenshot = (it != _shouldTakeScreenshotIds.cend());
+                shouldTakeScreenshot =
+                    std::ranges::contains(_shouldTakeScreenshotIds, window->id());
             }
             window->swapBuffers(shouldTakeScreenshot);
         }
@@ -967,11 +954,7 @@ void Engine::exec() {
         TracyGpuCollect;
         FrameMark;
 
-        std::for_each(
-            wins.cbegin(),
-            wins.cend(),
-            std::mem_fn(&Window::updateResolutions)
-        );
+        std::ranges::for_each(wins, &Window::updateResolutions);
 
         queryIndex = 1 - queryIndex;
 
@@ -1098,7 +1081,7 @@ const Window* Engine::focusedWindow() const {
 
     const Node& thisNode = ClusterManager::instance().thisNode();
     const std::vector<std::unique_ptr<Window>>& ws = thisNode.windows();
-    const auto it = std::find_if(ws.begin(), ws.end(), std::mem_fn(&Window::isFocused));
+    const auto it = std::ranges::find_if(ws, &Window::isFocused);
     return it != ws.end() ? it->get() : nullptr;
 }
 

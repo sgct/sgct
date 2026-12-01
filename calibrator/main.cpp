@@ -9,6 +9,7 @@
 #include <sgct/sgct.h>
 #include <sgct/glm.h>
 #include <sgct/opengl.h>
+#include <algorithm>
 #include <filesystem>
 #include <numeric>
 #include <thread>
@@ -742,11 +743,11 @@ int main(int argc, char** argv) {
         return -1;
     }
 
-    runTests = std::find(arg.begin(), arg.end(), "-runTests") != arg.end();
-    runImageTest = std::find(arg.begin(), arg.end(), "--image-test") != arg.end();
+    runTests = std::ranges::contains(arg, "-runTests");
+    runImageTest = std::ranges::contains(arg, "--image-test");
     // Shows the node id and address from the first frame on, without the need for the
     // key press. The value is synchronized from the server to all clients
-    showId = std::find(arg.begin(), arg.end(), "--show-id") != arg.end();
+    showId = std::ranges::contains(arg, "--show-id");
     if (runImageTest) {
         // The back buffer contains the final image, including the correction meshes, the
         // masks, and the composited stereo image

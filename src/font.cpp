@@ -85,7 +85,7 @@ namespace {
         res.pixels.resize(
             2 * static_cast<size_t>(res.width) * static_cast<size_t>(res.height)
         );
-        std::fill(res.pixels.begin(), res.pixels.end(), static_cast<unsigned char>(0));
+        std::ranges::fill(res.pixels, static_cast<unsigned char>(0));
 
         // Read alpha to one channel and stroke - alpha in the second channel. We use the
         // ?: operator so that value which we use will be 0 if we are in the padding zone,

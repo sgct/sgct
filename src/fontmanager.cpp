@@ -173,19 +173,19 @@ bool FontManager::addFont(std::string name, std::string file, bool isAbsolutePat
     return inserted;
 }
 
-Font* FontManager::font(const std::string& name, unsigned int height) {
-    if (!_fontMap.contains({ name, height })) {
+Font* FontManager::font(std::string_view name, unsigned int height) {
+    auto it = _fontMap.find(std::pair(name, height));
+    if (it == _fontMap.end()) {
         std::unique_ptr<Font> f = createFont(name, height);
         if (!f) {
             return nullptr;
         }
-        _fontMap[{ name, height }] = std::move(f);
+        it = _fontMap.emplace(std::pair(std::string(name), height), std::move(f)).first;
     }
-
-    return _fontMap[{ name, height }].get();
+    return it->second.get();
 }
 
-std::unique_ptr<Font> FontManager::createFont(const std::string& name, int height) {
+std::unique_ptr<Font> FontManager::createFont(std::string_view name, int height) {
     const auto it = _fontPaths.find(name);
 
     if (it == _fontPaths.end()) {

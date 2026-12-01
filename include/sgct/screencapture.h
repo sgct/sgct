@@ -39,7 +39,7 @@ public:
     struct ScreenCaptureThreadInfo {
         std::string filename;
         std::unique_ptr<Image> frameBufferImage;
-        std::unique_ptr<std::thread> captureThread;
+        std::jthread captureThread;
         std::mutex* mutex = nullptr;
         // Needed to test if the thread is running without joining it. It is set by the
         // capture thread and read by the main thread

@@ -8,14 +8,17 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <sgct/glm.h>
 #include <sgct/network.h>
 #include <sgct/shareddata.h>
 #include <bit>
 #include <cstdint>
 #include <cstring>
 #include <initializer_list>
+#include <span>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <vector>
 
 using namespace sgct;
@@ -80,6 +83,35 @@ TEST_CASE("SharedData: Serialize sizes", "[shareddata]") {
 TEST_CASE("SharedData: Serialize struct", "[shareddata]") {
     const Pod value = { .a = 42, .b = 3.f, .c = -7.0, .d = true };
     CHECK(roundTrip(value) == value);
+}
+
+TEST_CASE("SharedData: Serialize struct with default member initializers",
+          "[shareddata]")
+{
+    // The struct is not trivial because of the initializers, but it is trivially
+    // copyable, which is all that is needed to copy its bytes
+    struct Settings {
+        int32_t count = 3;
+        float scale = 1.5f;
+
+        bool operator==(const Settings&) const noexcept = default;
+    };
+    static_assert(!std::is_trivial_v<Settings>);
+    static_assert(std::is_trivially_copyable_v<Settings>);
+
+    const Settings value = { .count = 7, .scale = -2.f };
+    CHECK(roundTrip(value) == value);
+    CHECK(roundTrip(std::vector<Settings>{ value, Settings() }) ==
+        std::vector<Settings>{ value, Settings() });
+}
+
+TEST_CASE("SharedData: Serialize glm types", "[shareddata]") {
+    // GLM is compiled with GLM_FORCE_CTOR_INIT, so its types are not trivial, but they
+    // are trivially copyable
+    const glm::vec3 v = glm::vec3(1.f, -2.f, 3.5f);
+    CHECK(roundTrip(v) == v);
+    const glm::mat4 m = glm::mat4(2.f);
+    CHECK(roundTrip(m) == m);
 }
 
 TEST_CASE("SharedData: Serialize vector", "[shareddata]") {
@@ -234,13 +266,14 @@ TEST_CASE("SharedData: Encode", "[shareddata]") {
 
     REQUIRE(data.dataSize() == static_cast<int>(Network::HeaderSize + sizeof(int32_t)));
     CHECK(data.bufferSize() >= data.dataSize());
-    const unsigned char* block = data.dataBlock();
-    CHECK(block[0] == Network::DataId);
+    const std::span<std::byte> block = data.dataBlock();
+    REQUIRE(block.size() == static_cast<size_t>(data.dataSize()));
+    CHECK(block[0] == std::byte(Network::DataId));
     for (size_t i = 1; i < Network::HeaderSize; i++) {
-        CHECK(block[i] == Network::DefaultId);
+        CHECK(block[i] == std::byte(Network::DefaultId));
     }
     int32_t payload = 0;
-    std::memcpy(&payload, block + Network::HeaderSize, sizeof(int32_t));
+    std::memcpy(&payload, block.data() + Network::HeaderSize, sizeof(int32_t));
     CHECK(payload == 1234);
 
     // Encoding a second time must not accumulate data
@@ -269,10 +302,7 @@ TEST_CASE("SharedData: Decode", "[shareddata]") {
     std::vector<std::byte> buffer;
     serializeObject(buffer, std::string("payload"));
     serializeObject(buffer, float(2.5f));
-    data.storeReceivedData(
-        reinterpret_cast<const char*>(buffer.data()),
-        static_cast<int>(buffer.size())
-    );
+    data.storeReceivedData(buffer);
     data.decodeReceivedData();
 
     CHECK(received == buffer);
@@ -301,14 +331,8 @@ TEST_CASE("SharedData: Decode received data", "[shareddata]") {
     serializeObject(first, int32_t(1));
     std::vector<std::byte> second;
     serializeObject(second, std::string("second"));
-    data.storeReceivedData(
-        reinterpret_cast<const char*>(first.data()),
-        static_cast<int>(first.size())
-    );
-    data.storeReceivedData(
-        reinterpret_cast<const char*>(second.data()),
-        static_cast<int>(second.size())
-    );
+    data.storeReceivedData(first);
+    data.storeReceivedData(second);
 
     // Storing happens on the network thread, so it must not call the decode function
     CHECK(received.empty());

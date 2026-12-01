@@ -18,6 +18,7 @@
 #include <cstring>
 #include <functional>
 #include <mutex>
+#include <span>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -46,7 +47,7 @@ public:
      * Stores received data until the next #decodeReceivedData call. This function is
      * called internally by SGCT and shouldn't be used by the user.
      */
-    void storeReceivedData(const char* receivedData, int receivedLength);
+    void storeReceivedData(std::span<const std::byte> receivedData);
 
     /**
      * Decodes all stored data in the order it was received. This function is called
@@ -54,7 +55,12 @@ public:
      */
     void decodeReceivedData();
 
-    unsigned char* dataBlock();
+    /**
+     * The message that is sent to the clients, consisting of the header and the data that
+     * was returned by the encode function. This function is called internally by SGCT
+     * and shouldn't be used by the user.
+     */
+    std::span<std::byte> dataBlock();
     int dataSize();
     int bufferSize();
 
@@ -76,37 +82,26 @@ private:
     std::vector<std::vector<std::byte>> _unusedBuffers;
 };
 
+// The values are copied byte by byte, which is only possible for trivially copyable
+// types. A `static_assert` is used instead of a constraint, as the overloads for strings
+// below are explicit specializations of these templates
+
 template <typename T>
 void serializeObject(std::vector<std::byte>& buffer, T value) {
-    static_assert(
-        std::is_standard_layout_v<T> && std::is_trivial_v<T>,
-        "Type has to be a plain-old data type"
-    );
+    static_assert(std::is_trivially_copyable_v<T>, "Type has to be trivially copyable");
 
-    buffer.insert(
-        buffer.end(),
-        reinterpret_cast<const std::byte*>(&value),
-        reinterpret_cast<const std::byte*>(&value) + sizeof(T)
-    );
+    const std::span<const std::byte> bytes = std::as_bytes(std::span(&value, 1));
+    buffer.insert(buffer.end(), bytes.begin(), bytes.end());
 }
 
 template <typename T>
 void serializeObject(std::vector<std::byte>& buffer, const std::vector<T>& value) {
-    static_assert(
-        std::is_standard_layout_v<T> && std::is_trivial_v<T>,
-        "Type has to be a plain-old data type"
-    );
+    static_assert(std::is_trivially_copyable_v<T>, "Type has to be trivially copyable");
 
-    const uint32_t size = static_cast<uint32_t>(value.size());
-    serializeObject(buffer, size);
+    serializeObject(buffer, static_cast<uint32_t>(value.size()));
 
-    if (size > 0) {
-        buffer.insert(
-            buffer.end(),
-            reinterpret_cast<const std::byte*>(value.data()),
-            reinterpret_cast<const std::byte*>(value.data()) + size * sizeof(T)
-        );
-    }
+    const std::span<const std::byte> bytes = std::as_bytes(std::span(value));
+    buffer.insert(buffer.end(), bytes.begin(), bytes.end());
 }
 
 template <>
@@ -121,10 +116,7 @@ template <typename T>
 void deserializeObject(const std::vector<std::byte>& buffer, unsigned int& pos,
                        T& value)
 {
-    static_assert(
-        std::is_standard_layout_v<T> && std::is_trivial_v<T>,
-        "Type has to be a plain-old data type"
-    );
+    static_assert(std::is_trivially_copyable_v<T>, "Type has to be trivially copyable");
 
     // The value might not be correctly aligned in the buffer, so we can't dereference it
     std::memcpy(&value, buffer.data() + pos, sizeof(T));
@@ -135,6 +127,8 @@ template <typename T>
 void deserializeObject(const std::vector<std::byte>& buffer, unsigned int& pos,
                        std::vector<T>& value)
 {
+    static_assert(std::is_trivially_copyable_v<T>, "Type has to be trivially copyable");
+
     value.clear();
 
     uint32_t size;

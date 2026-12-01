@@ -11,12 +11,14 @@
 
 #include <sgct/sgctexports.h>
 
+#include <array>
 #include <atomic>
 #include <condition_variable>
+#include <cstddef>
 #include <cstdint>
 #include <functional>
-#include <memory>
 #include <mutex>
+#include <span>
 #include <string>
 #include <thread>
 #include <vector>
@@ -46,6 +48,15 @@ public:
     static constexpr size_t HeaderSize = 13;
 
     /**
+     * Writes the header of a message into the first #HeaderSize bytes of the \p buffer:
+     * the \p id, the frame number of a sync message or the package id of a data transfer
+     * message, and the size of the data that follows the header. The uncompressed size
+     * is set to #DefaultId, as compression is not used.
+     */
+    static void writeHeader(std::span<std::byte> buffer, char id, int32_t frame,
+        uint32_t dataSize);
+
+    /**
      * \return The last error code
      */
     static int lastError();
@@ -60,13 +71,29 @@ public:
     ~Network();
 
     void initialize();
-    void closeNetwork(bool forced);
+
+    /**
+     * Waits for the threads of this connection to finish and removes the callbacks. The
+     * threads only finish after #initShutdown was called, which closes the sockets that
+     * they might be blocked on.
+     */
+    void closeNetwork();
     void initShutdown();
 
-    void setDecodeFunction(std::function<void(const char*, int)> fn);
-    void setPackageDecodeFunction(std::function<void(void*, int, int, int)> fn);
+    /**
+     * Sets the function that is called with the data of each received sync message.
+     */
+    void setDecodeFunction(std::function<void(std::span<const std::byte>)> fn);
+
+    /**
+     * Sets the function that is called with each received data transfer package. The
+     * parameters are the data of the package, the package id, and the id of this
+     * connection.
+     */
+    void setPackageDecodeFunction(
+        std::function<void(std::span<const std::byte>, int, int)> fn);
     void setUpdateFunction(std::function<void(Network&)> fn);
-    void setConnectedFunction(std::function<void (void)> fn);
+    void setConnectedFunction(std::function<void()> fn);
     void setAcknowledgeFunction(std::function<void(int, int)> fn);
 
     void setConnectedStatus(bool state);
@@ -99,7 +126,14 @@ public:
      * \return `true` if updates has been received
      */
     bool isUpdated() const;
-    void sendData(const void* data, int length) const;
+
+    /**
+     * Sends the \p data over the connection. The function returns once all of the data
+     * was handed to the operating system.
+     *
+     * \throw Error If the data could not be sent
+     */
+    void sendData(std::span<const std::byte> data) const;
 
     /**
      * Iterates the send frame number and returns the new frame number.
@@ -126,10 +160,10 @@ private:
 
     void setRecvFrame(int i);
     void updateBuffer(std::vector<char>& buffer, uint32_t reqSize, uint32_t& currSize);
-    int readSyncMessage(char* header, int32_t& syncFrame, uint32_t& dataSize,
-        uint32_t& uncompressedDataSize);
-    int readDataTransferMessage(char* header, int32_t& packageId, uint32_t& dataSize,
-        uint32_t& uncompressedDataSize);
+    int readSyncMessage(std::array<char, HeaderSize>& header, int32_t& syncFrame,
+        uint32_t& dataSize, uint32_t& uncompressedDataSize);
+    int readDataTransferMessage(std::array<char, HeaderSize>& header, int32_t& packageId,
+        uint32_t& dataSize, uint32_t& uncompressedDataSize);
     int readExternalMessage();
 
     void communicationHandler();
@@ -152,8 +186,10 @@ private:
     mutable std::mutex _connectionMutex;
     // Prevents messages that are sent from different threads from being interleaved
     mutable std::mutex _sendMutex;
-    std::unique_ptr<std::thread> _commThread;
-    std::unique_ptr<std::thread> _mainThread;
+    // Receives the messages of the connection. It is (re)started by the _mainThread
+    std::jthread _commThread;
+    // Runs the connection handler, which starts the _commThread
+    std::jthread _mainThread;
 
     double _timeStampSend = 0.0;
     std::atomic<double> _timeStampTotal = 0.0;
@@ -169,10 +205,10 @@ private:
 
     std::condition_variable _startConnectionCond;
 
-    std::function<void(const char*, int)> decoderCallback;
-    std::function<void(void*, int, int, int)> _packageDecoderCallback;
+    std::function<void(std::span<const std::byte>)> _decoderCallback;
+    std::function<void(std::span<const std::byte>, int, int)> _packageDecoderCallback;
     std::function<void(Network&)> _updateCallback;
-    std::function<void(void)> _connectedCallback;
+    std::function<void()> _connectedCallback;
     std::function<void(int, int)> _acknowledgeCallback;
 };
 

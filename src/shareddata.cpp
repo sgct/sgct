@@ -11,8 +11,8 @@
 #include <sgct/log.h>
 #include <sgct/mutexes.h>
 #include <sgct/profiling.h>
-#include <zlib.h>
 #include <cstring>
+#include <span>
 #include <string>
 
 namespace sgct {
@@ -51,10 +51,9 @@ void SharedData::setDecodeFunction(
     _decodeFn = std::move(function);
 }
 
-void SharedData::storeReceivedData(const char* receivedData, int receivedLength) {
+void SharedData::storeReceivedData(std::span<const std::byte> receivedData) {
     ZoneScoped;
 
-    const std::byte* begin = reinterpret_cast<const std::byte*>(receivedData);
     const std::unique_lock lock(_receivedDataMutex);
 
     // Reusing a buffer of a previous frame avoids allocating memory in every frame
@@ -63,7 +62,7 @@ void SharedData::storeReceivedData(const char* receivedData, int receivedLength)
         buffer = std::move(_unusedBuffers.back());
         _unusedBuffers.pop_back();
     }
-    buffer.assign(begin, begin + receivedLength);
+    buffer.assign(receivedData.begin(), receivedData.end());
     _receivedData.push_back(std::move(buffer));
 }
 
@@ -120,8 +119,8 @@ void SharedData::encode() {
     }
 }
 
-unsigned char* SharedData::dataBlock() {
-    return reinterpret_cast<unsigned char*>(_dataBlock.data());
+std::span<std::byte> SharedData::dataBlock() {
+    return _dataBlock;
 }
 
 int SharedData::dataSize() {
@@ -134,36 +133,19 @@ int SharedData::bufferSize() {
 
 template <>
 void serializeObject(std::vector<std::byte>& buffer, std::string_view value) {
-    uint32_t length = static_cast<uint32_t>(value.size());
-    std::byte* p = reinterpret_cast<std::byte*>(&length);
-
-    buffer.insert(buffer.end(), p, p + sizeof(uint32_t));
-    buffer.insert(
-        buffer.end(),
-        reinterpret_cast<const std::byte*>(value.data()),
-        reinterpret_cast<const std::byte*>(value.data() + length)
-    );
+    serializeObject(buffer, static_cast<uint32_t>(value.size()));
+    const std::span<const std::byte> bytes = std::as_bytes(std::span(value));
+    buffer.insert(buffer.end(), bytes.begin(), bytes.end());
 }
 
 void serializeObject(std::vector<std::byte>& buffer, const std::string& value) {
-    uint32_t length = static_cast<uint32_t>(value.size());
-    std::byte* p = reinterpret_cast<std::byte*>(&length);
-
-    buffer.insert(buffer.end(), p, p + sizeof(uint32_t));
-    buffer.insert(
-        buffer.end(),
-        reinterpret_cast<const std::byte*>(value.data()),
-        reinterpret_cast<const std::byte*>(value.data() + length)
-    );
+    serializeObject(buffer, std::string_view(value));
 }
 
 void serializeObject(std::vector<std::byte>& buffer, const std::wstring& value) {
-    uint32_t length = static_cast<uint32_t>(value.size());
-    std::byte* p = reinterpret_cast<std::byte*>(&length);
-    const std::byte* ws = reinterpret_cast<const std::byte*>(value.data());
-
-    buffer.insert(buffer.end(), p, p + sizeof(uint32_t));
-    buffer.insert(buffer.end(), ws, ws + length * sizeof(wchar_t));
+    serializeObject(buffer, static_cast<uint32_t>(value.size()));
+    const std::span<const std::byte> bytes = std::as_bytes(std::span(value));
+    buffer.insert(buffer.end(), bytes.begin(), bytes.end());
 }
 
 template <>

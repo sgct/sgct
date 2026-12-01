@@ -38,7 +38,6 @@ ScreenCapture::ScreenCapture(const Window& window, ScreenCapture::EyeIndex ei,
     _captureInfos = std::vector<ScreenCaptureThreadInfo>(_nThreads);
     for (unsigned int i = 0; i < _nThreads; i++) {
         _captureInfos[i].frameBufferImage = nullptr;
-        _captureInfos[i].captureThread = nullptr;
         _captureInfos[i].mutex = &_mutex;
         _captureInfos[i].isRunning = false;
     }
@@ -50,10 +49,9 @@ ScreenCapture::~ScreenCapture() {
     finishCapture(true);
 
     for (ScreenCaptureThreadInfo& info : _captureInfos) {
-        // Kill threads that are still running
-        if (info.captureThread) {
-            info.captureThread->join();
-            info.captureThread = nullptr;
+        // Wait for threads that are still saving an image
+        if (info.captureThread.joinable()) {
+            info.captureThread.join();
         }
 
         const std::unique_lock lock(_mutex);
@@ -78,10 +76,9 @@ void ScreenCapture::resize(glm::ivec2 resolution) {
     const std::unique_lock lock(_mutex);
     for (ScreenCaptureThreadInfo& info : _captureInfos) {
         if (info.frameBufferImage) {
-            // Kill threads that are still running
-            if (info.captureThread) {
-                info.captureThread->join();
-                info.captureThread = nullptr;
+            // Wait for threads that are still saving an image
+            if (info.captureThread.joinable()) {
+                info.captureThread.join();
             }
             info.frameBufferImage = nullptr;
         }
@@ -206,22 +203,17 @@ void ScreenCapture::finishCapture(bool wait) {
         std::memcpy(imPtr->data(), memoryPtr, _dataSize);
 
         // Save the image
-        _captureInfos[threadIndex].isRunning = true;
-        _captureInfos[threadIndex].captureThread = std::make_unique<std::thread>(
-            [](void* arg) {
-                ScreenCaptureThreadInfo* ptr =
-                    reinterpret_cast<ScreenCaptureThreadInfo*>(arg);
-
-                try {
-                    ptr->frameBufferImage->save(ptr->filename);
-                }
-                catch (const std::runtime_error& e) {
-                    Log::Error(e.what());
-                }
-                ptr->isRunning = false;
-            },
-            &_captureInfos[threadIndex]
-        );
+        ScreenCaptureThreadInfo& info = _captureInfos[threadIndex];
+        info.isRunning = true;
+        info.captureThread = std::jthread([&info]() {
+            try {
+                info.frameBufferImage->save(info.filename);
+            }
+            catch (const std::runtime_error& e) {
+                Log::Error(e.what());
+            }
+            info.isRunning = false;
+        });
         glUnmapBuffer(GL_PIXEL_PACK_BUFFER);
     }
     else {
@@ -273,15 +265,13 @@ std::string ScreenCapture::createFilename(uint64_t frameNumber) {
 int ScreenCapture::availableCaptureThread() {
     while (true) {
         for (unsigned int i = 0; i < _captureInfos.size(); i++) {
-            // Check if thread is dead
-            if (_captureInfos[i].captureThread == nullptr) {
+            // Check if the thread was never started or has already been joined
+            if (!_captureInfos[i].captureThread.joinable()) {
                 return i;
             }
 
             if (!_captureInfos[i].isRunning) {
-                _captureInfos[i].captureThread->join();
-                _captureInfos[i].captureThread = nullptr;
-
+                _captureInfos[i].captureThread.join();
                 return i;
             }
         }

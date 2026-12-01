@@ -13,10 +13,12 @@
 
 #include <sgct/network.h>
 #include <condition_variable>
+#include <cstddef>
 #include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -35,8 +37,22 @@ public:
     enum class NetworkMode { Remote = 0, LocalServer, LocalClient };
 
     static NetworkManager& instance();
+
+    /**
+     * Creates the network manager.
+     *
+     * \param nm Determines whether this node is a server or a client
+     * \param dataTransferDecode Called with each received data transfer package. The
+     *        parameters are the data of the package, the package id, and the id of the
+     *        connection on which it was received
+     * \param dataTransferStatus Called when the connection status of a data transfer
+     *        connection changes. The parameters are whether the connection is now
+     *        connected, and the id of the connection
+     * \param dataTransferAcknowledge Called when the receiver acknowledged a package. The
+     *        parameters are the package id and the id of the connection
+     */
     static void create(NetworkMode nm,
-        std::function<void(void*, int, int, int)> dataTransferDecode,
+        std::function<void(std::span<const std::byte>, int, int)> dataTransferDecode,
         std::function<void(bool, int)> dataTransferStatus,
         std::function<void(int, int)> dataTransferAcknowledge);
     static void destroy();
@@ -80,8 +96,15 @@ public:
     bool isComputerServer() const;
     bool isRunning() const;
     bool areAllNodesConnected() const;
-    void transferData(const void* data, int length, int packageId) const;
-    void transferData(const void* data, int length, int packageId,
+    /**
+     * Sends the \p data with the \p packageId to all connected data transfer connections.
+     */
+    void transferData(std::span<const std::byte> data, int packageId) const;
+
+    /**
+     * Sends the \p data with the \p packageId to the \p connection if it is connected.
+     */
+    void transferData(std::span<const std::byte> data, int packageId,
         const Network& connection) const;
 
     unsigned int activeConnectionsCount() const;
@@ -94,7 +117,7 @@ private:
     static NetworkManager* _instance;
 
     NetworkManager(NetworkMode nm,
-        std::function<void(void*, int, int, int)> dataTransferDecode,
+        std::function<void(std::span<const std::byte>, int, int)> dataTransferDecode,
         std::function<void(bool, int)> dataTransferStatus,
         std::function<void(int, int)> dataTransferAcknowledge);
     NetworkManager(const NetworkManager&) = delete;
@@ -108,7 +131,10 @@ private:
     void updateConnectionStatus(Network& connection);
     void setAllNodesConnected();
 
-    std::function<void(void*, int, int, int)> _dataTransferDecodeFn;
+    // The decode and acknowledge functions are copied into every data transfer
+    // connection, so that each connection keeps its own copy until its threads are
+    // finished, even if #clearCallbacks is called before
+    std::function<void(std::span<const std::byte>, int, int)> _dataTransferDecodeFn;
     std::function<void(bool, int)> _dataTransferStatusFn;
     std::function<void(int, int)> _dataTransferAcknowledgeFn;
 

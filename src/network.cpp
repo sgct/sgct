@@ -39,10 +39,15 @@
 #include <sgct/shareddata.h>
 #include <algorithm>
 #include <array>
+#include <bit>
+#include <cassert>
 #include <chrono>
 #include <cstring>
+#include <memory>
+#include <ranges>
 #include <stdexcept>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 
 #define Err(code, msg) sgct::Error(sgct::Error::Component::Network, code, msg)
@@ -162,9 +167,60 @@ namespace {
         };
         return std::string_view(header, 8) == std::string_view(rhs.data(), 8);
     }
+
+    // The values in the messages are copied in the byte order of the machine, and the
+    // receiving node interprets them in its own byte order
+    static_assert(
+        std::endian::native == std::endian::little,
+        "The network messages are only defined for little-endian machines"
+    );
+
+    // Every message starts with a header of `Network::HeaderSize` bytes. The first byte
+    // is the type of the message, followed by three 4-byte values at these offsets
+
+    /// The frame number of a sync message, or the package id of a data transfer message
+    constexpr size_t FrameOffset = 1;
+    /// The number of bytes of data that follow the header
+    constexpr size_t SizeOffset = 5;
+    /// The uncompressed size of the data. Compression is not used, so it is always 0
+    constexpr size_t UncompressedSizeOffset = 9;
+
+    template <typename R>
+    concept ByteBuffer =
+        std::ranges::contiguous_range<R> && std::ranges::sized_range<R> &&
+        sizeof(std::ranges::range_value_t<R>) == 1;
+
+    // Copies the bytes of the value into the buffer starting at the offset. The position
+    // does not have to be aligned for `T`
+    template <typename T, ByteBuffer R>
+        requires std::is_trivially_copyable_v<T>
+    void writeAt(R&& buffer, size_t offset, const T& value) {
+        assert(offset + sizeof(T) <= std::ranges::size(buffer));
+        std::memcpy(std::ranges::data(buffer) + offset, &value, sizeof(T));
+    }
+
+    // Returns the value of type `T` whose bytes start at the offset in the buffer. The
+    // position does not have to be aligned for `T`
+    template <typename T, ByteBuffer R>
+        requires std::is_trivially_copyable_v<T>
+    T readAt(const R& buffer, size_t offset) {
+        assert(offset + sizeof(T) <= std::ranges::size(buffer));
+        std::array<std::byte, sizeof(T)> bytes;
+        std::memcpy(bytes.data(), std::ranges::data(buffer) + offset, sizeof(T));
+        return std::bit_cast<T>(bytes);
+    }
 } // namespace
 
 namespace sgct {
+
+void Network::writeHeader(std::span<std::byte> buffer, char id, int32_t frame,
+                          uint32_t dataSize)
+{
+    std::ranges::fill(buffer.first(HeaderSize), std::byte(DefaultId));
+    buffer[0] = std::byte(id);
+    writeAt(buffer, FrameOffset, frame);
+    writeAt(buffer, SizeOffset, dataSize);
+}
 
 int Network::lastError() {
     return SGCT_ERRNO;
@@ -302,24 +358,20 @@ Network::Network(int port, const std::string& address, bool isServer, Connection
 }
 
 Network::~Network() {
-    closeNetwork(false);
+    closeNetwork();
 }
 
 void Network::initialize() {
-    _mainThread = std::make_unique<std::thread>([this]() { connectionHandler(); });
+    _mainThread = std::jthread([this]() { connectionHandler(); });
 }
 
 void Network::connectionHandler() {
     if (_isServer) {
         while (!_shouldTerminate) {
             if (!_isConnected) {
-                if (_commThread) {
-                    _commThread->join();
-                    _commThread = nullptr;
-                }
-
-                // Start a new connection enabling the client to reconnect
-                _commThread = std::make_unique<std::thread>([this]() {
+                // Start a new connection enabling the client to reconnect. Assigning the
+                // new thread waits for the previous one to finish first
+                _commThread = std::jthread([this]() {
                     try {
                         communicationHandler();
                     }
@@ -339,7 +391,7 @@ void Network::connectionHandler() {
         }
     }
     else {
-        _commThread = std::make_unique<std::thread>([this]() {
+        _commThread = std::jthread([this]() {
             try {
                 communicationHandler();
             }
@@ -393,15 +445,11 @@ int Network::iterateFrameCounter() {
 
 void Network::pushClientMessage() {
     // The servers' render function is locked until an ack message is received
-    const int currentFrame = iterateFrameCounter();
-    uint32_t localSyncHeaderSize = 0;
+    const int32_t currentFrame = iterateFrameCounter();
 
-    std::array<char, HeaderSize> data = {};
-    data[0] = Network::DataId;
-    std::memcpy(data.data() + 1, &currentFrame, sizeof(currentFrame));
-    std::memcpy(data.data() + 5, &localSyncHeaderSize, sizeof(localSyncHeaderSize));
-    std::memset(data.data() + 9, DefaultId, 4);
-    sendData(data.data(), HeaderSize);
+    std::array<std::byte, HeaderSize> data;
+    writeHeader(data, DataId, currentFrame, 0);
+    sendData(data);
 }
 
 int Network::sendFrameCurrent() const {
@@ -440,11 +488,13 @@ bool Network::isUpdated() const {
     return (state && _isConnected);
 }
 
-void Network::setDecodeFunction(std::function<void(const char*, int)> fn) {
-    decoderCallback = std::move(fn);
+void Network::setDecodeFunction(std::function<void(std::span<const std::byte>)> fn) {
+    _decoderCallback = std::move(fn);
 }
 
-void Network::setPackageDecodeFunction(std::function<void(void*, int, int, int)> fn) {
+void Network::setPackageDecodeFunction(
+                             std::function<void(std::span<const std::byte>, int, int)> fn)
+{
     _packageDecoderCallback = std::move(fn);
 }
 
@@ -452,7 +502,7 @@ void Network::setUpdateFunction(std::function<void(Network&)> fn) {
     _updateCallback = std::move(fn);
 }
 
-void Network::setConnectedFunction(std::function<void(void)> fn) {
+void Network::setConnectedFunction(std::function<void()> fn) {
     _connectedCallback = std::move(fn);
 }
 
@@ -501,17 +551,18 @@ void Network::updateBuffer(std::vector<char>& buffer, uint32_t reqSize,
     currSize = reqSize;
 }
 
-int Network::readSyncMessage(char* header, int32_t& syncFrame, uint32_t& dataSize,
-                             uint32_t& uncompressedDataSize)
+int Network::readSyncMessage(std::array<char, HeaderSize>& header, int32_t& syncFrame,
+                             uint32_t& dataSize, uint32_t& uncompressedDataSize)
 {
-    int iResult = receiveData(_socket, header, static_cast<int>(HeaderSize), 0);
+    int iResult = receiveData(_socket, header.data(), static_cast<int>(HeaderSize), 0);
 
     if (iResult == static_cast<int>(HeaderSize)) {
         _headerId = header[0];
         if (_headerId == DataId) {
-            std::memcpy(&syncFrame, header + 1, sizeof(syncFrame));
-            std::memcpy(&dataSize, header + 5, sizeof(dataSize));
-            std::memcpy(&uncompressedDataSize, header + 9, sizeof(uncompressedDataSize));
+            syncFrame = readAt<int32_t>(header, FrameOffset);
+            dataSize = readAt<uint32_t>(header, SizeOffset);
+            uncompressedDataSize =
+                readAt<uint32_t>(header, UncompressedSizeOffset);
 
             if (syncFrame < 0) {
                 throw Err(
@@ -540,18 +591,19 @@ int Network::readSyncMessage(char* header, int32_t& syncFrame, uint32_t& dataSiz
     return iResult;
 }
 
-int Network::readDataTransferMessage(char* header, int32_t& packageId, uint32_t& dataSize,
+int Network::readDataTransferMessage(std::array<char, HeaderSize>& header,
+                                     int32_t& packageId, uint32_t& dataSize,
                                      uint32_t& uncompressedDataSize)
 {
-    int iResult = receiveData(_socket, header, static_cast<int>(HeaderSize), 0);
+    int iResult = receiveData(_socket, header.data(), static_cast<int>(HeaderSize), 0);
 
     if (iResult == static_cast<int>(HeaderSize)) {
         _headerId = header[0];
         if (_headerId == DataId) {
-            // Parse the package _id
-            std::memcpy(&packageId, header + 1, sizeof(packageId));
-            std::memcpy(&dataSize, header + 5, sizeof(dataSize));
-            std::memcpy(&uncompressedDataSize, header + 9, sizeof(uncompressedDataSize));
+            packageId = readAt<int32_t>(header, FrameOffset);
+            dataSize = readAt<uint32_t>(header, SizeOffset);
+            uncompressedDataSize =
+                readAt<uint32_t>(header, UncompressedSizeOffset);
 
             // Resize buffer if needed
             updateBuffer(_recvBuffer, dataSize, _bufferSize);
@@ -562,7 +614,7 @@ int Network::readDataTransferMessage(char* header, int32_t& packageId, uint32_t&
             );
         }
         else if (_headerId == Ack && _acknowledgeCallback != nullptr) {
-            std::memcpy(&packageId, header + 1, sizeof(packageId));
+            packageId = readAt<int32_t>(header, FrameOffset);
             _acknowledgeCallback(packageId, _id);
         }
     }
@@ -639,8 +691,8 @@ void Network::communicationHandler() {
     }
 
     // Init buffers
-    std::array<char, HeaderSize> RecvHeader = {};
-    std::memset(RecvHeader.data(), DefaultId, HeaderSize);
+    std::array<char, HeaderSize> recvHeader;
+    std::ranges::fill(recvHeader, DefaultId);
 
     {
         const std::unique_lock lock(_connectionMutex);
@@ -667,7 +719,7 @@ void Network::communicationHandler() {
 
         if (type() == ConnectionType::SyncConnection) {
             iResult = readSyncMessage(
-                RecvHeader.data(),
+                recvHeader,
                 syncFrameNumber,
                 dataSize,
                 uncompressedDataSize
@@ -675,7 +727,7 @@ void Network::communicationHandler() {
         }
         else if (type() == ConnectionType::DataTransfer) {
             iResult = readDataTransferMessage(
-                RecvHeader.data(),
+                recvHeader,
                 packageId,
                 dataSize,
                 uncompressedDataSize
@@ -705,7 +757,7 @@ void Network::communicationHandler() {
 
         if (type() == ConnectionType::SyncConnection) {
             // Handle sync disconnect
-            if (isDisconnectPackage(RecvHeader.data())) {
+            if (isDisconnectPackage(recvHeader.data())) {
                 setConnectedStatus(false);
 
                 // Terminate client only. The server only resets the connection,
@@ -722,8 +774,10 @@ void Network::communicationHandler() {
                 {
                     // The callback is removed by the main thread in `initShutdown`
                     const std::unique_lock lock(_connectionMutex);
-                    if (decoderCallback && dataSize > 0) {
-                        decoderCallback(_recvBuffer.data(), dataSize);
+                    if (_decoderCallback && dataSize > 0) {
+                        _decoderCallback(
+                            std::as_bytes(std::span(_recvBuffer.data(), dataSize))
+                        );
                     }
                 }
 
@@ -739,7 +793,7 @@ void Network::communicationHandler() {
         // Handle data transfer communication
         else if (type() == ConnectionType::DataTransfer) {
             // Disconnect if requested
-            if (isDisconnectPackage(RecvHeader.data())) {
+            if (isDisconnectPackage(recvHeader.data())) {
                 setConnectedStatus(false);
                 Log::Info(std::format("File connection {} terminated", _id));
             }
@@ -750,15 +804,16 @@ void Network::communicationHandler() {
                 if (_headerId == DataId && _packageDecoderCallback && dataSize > 0 &&
                     iResult > 0)
                 {
-                    _packageDecoderCallback(_recvBuffer.data(), dataSize, packageId, _id);
+                    _packageDecoderCallback(
+                        std::as_bytes(std::span(_recvBuffer.data(), dataSize)),
+                        packageId,
+                        _id
+                    );
 
                     // Send acknowledge
-                    uint32_t pLength = 0;
-                    std::array<char, HeaderSize> sendBuffer = {};
-                    sendBuffer[0] = Ack;
-                    std::memcpy(sendBuffer.data() + 1, &packageId, sizeof(packageId));
-                    std::memcpy(sendBuffer.data() + 5, &pLength, sizeof(pLength));
-                    sendData(sendBuffer.data(), HeaderSize);
+                    std::array<std::byte, HeaderSize> sendBuffer;
+                    writeHeader(sendBuffer, Ack, packageId, 0);
+                    sendData(sendBuffer);
 
                     {
                         // Clear the buffers
@@ -792,52 +847,46 @@ void Network::communicationHandler() {
     Log::Info(std::format("Node {} disconnected", _id));
 }
 
-void Network::sendData(const void* data, int length) const {
+void Network::sendData(std::span<const std::byte> data) const {
     ZoneScoped;
 
     // The connection status is sent from the communication threads while the main thread
     // sends the sync data. A message must not be interrupted by another message
     const std::unique_lock lock(_sendMutex);
 
-    long sendSize = length;
-
-    while (sendSize > 0) {
-        const int offset = static_cast<int>(length - sendSize);
+    while (!data.empty()) {
         const long sentLen = send(
             _socket,
-            reinterpret_cast<const char*>(data) + offset,
-            sendSize,
+            reinterpret_cast<const char*>(data.data()),
+            static_cast<int>(data.size()),
             SendFlags
         );
         if (sentLen == SOCKET_ERROR) {
             throw Err(5014, std::format("Send data failed: {}", SGCT_ERRNO));
         }
-        sendSize -= sentLen;
+        data = data.subspan(static_cast<size_t>(sentLen));
     }
 }
 
-void Network::closeNetwork(bool forced) {
+void Network::closeNetwork() {
     ZoneScoped;
 
     // Release conditions
     NetworkManager::notifyAll();
     _startConnectionCond.notify_all();
 
-    // Blocking sockets -> cannot wait for thread so just kill it brutally
-
-    if (_commThread && !forced) {
-        _commThread->join();
+    // The connection handler replaces the communication thread, so it has to be finished
+    // first. Afterwards, no other thread accesses the communication thread anymore
+    if (_mainThread.joinable()) {
+        _mainThread.join();
     }
-    _commThread = nullptr;
-
-    if (_mainThread && !forced) {
-        _mainThread->join();
+    if (_commThread.joinable()) {
+        _commThread.join();
     }
-    _mainThread = nullptr;
 
     // The callbacks are used by the threads, so they can only be removed after the
     // threads have finished
-    decoderCallback = nullptr;
+    _decoderCallback = nullptr;
     _updateCallback = nullptr;
     _connectedCallback = nullptr;
     _acknowledgeCallback = nullptr;
@@ -856,7 +905,7 @@ void Network::initShutdown() {
             DefaultId, DefaultId, DefaultId, DefaultId, DefaultId
         };
         try {
-            sendData(GameOver.data(), HeaderSize);
+            sendData(std::as_bytes(std::span(GameOver)));
         }
         catch (const std::runtime_error& e) {
             // This function is called while destroying the NetworkManager, so the error
@@ -873,7 +922,7 @@ void Network::initShutdown() {
     {
         ZoneScopedN("Decoder callback lock");
         const std::unique_lock lock(_connectionMutex);
-        decoderCallback = nullptr;
+        _decoderCallback = nullptr;
     }
 
     _isConnected = false;

@@ -27,6 +27,7 @@
 #include <cstring>
 #include <limits>
 #include <stdexcept>
+#include <string_view>
 #include <thread>
 
 #ifdef WIN32
@@ -45,29 +46,30 @@
 #define Err(code, msg) Error(Error::Component::Network, code, msg)
 
 namespace {
-
-    void prepareTransferData(const void* data, std::vector<char>& buffer, int& length,
-                             int packageId)
+    // Creates the message for a data transfer package, the header followed by the data
+    std::vector<std::byte> prepareTransferData(std::span<const std::byte> data,
+                                               int32_t packageId)
     {
-        int messageLength = length;
+        using namespace sgct;
 
-        length += static_cast<int>(sgct::Network::HeaderSize);
-        buffer.resize(length);
-
-        buffer[0] = sgct::Network::DataId;
-        std::memcpy(buffer.data() + 1, &packageId, sizeof(packageId));
-
-        // Set uncompressed size to DefaultId since compression is not used
-        std::memset(buffer.data() + 9, sgct::Network::DefaultId, sizeof(int));
-
-        // Add data to buffer
-        std::memcpy(
-            buffer.data() + sgct::Network::HeaderSize,
-            data,
-            length - sgct::Network::HeaderSize
+        std::vector<std::byte> buffer;
+        buffer.reserve(Network::HeaderSize + data.size());
+        buffer.resize(Network::HeaderSize);
+        Network::writeHeader(
+            buffer,
+            Network::DataId,
+            packageId,
+            static_cast<uint32_t>(data.size())
         );
+        buffer.insert(buffer.end(), data.begin(), data.end());
+        return buffer;
+    }
 
-        std::memcpy(buffer.data() + 5, &messageLength, sizeof(messageLength));
+    // Creates a message that only consists of the header with the provided id
+    std::array<std::byte, sgct::Network::HeaderSize> headerMessage(char id) {
+        std::array<std::byte, sgct::Network::HeaderSize> data;
+        sgct::Network::writeHeader(data, id, 0, 0);
+        return data;
     }
 } // namespace
 
@@ -83,9 +85,9 @@ NetworkManager& NetworkManager::instance() {
 }
 
 void NetworkManager::create(NetworkMode nm,
-                            std::function<void(void*, int, int, int)> dataTransferDecode,
-                            std::function<void(bool, int)> dataTransferStatus,
-                            std::function<void(int, int)> dataTransferAcknowledge)
+             std::function<void(std::span<const std::byte>, int, int)> dataTransferDecode,
+                                        std::function<void(bool, int)> dataTransferStatus,
+                                    std::function<void(int, int)> dataTransferAcknowledge)
 {
     ZoneScoped;
 
@@ -116,7 +118,7 @@ void NetworkManager::destroy() {
 }
 
 NetworkManager::NetworkManager(NetworkMode nm,
-                             std::function<void(void*, int, int, int)> dataTransferDecode,
+             std::function<void(std::span<const std::byte>, int, int)> dataTransferDecode,
                                         std::function<void(bool, int)> dataTransferStatus,
                                     std::function<void(int, int)> dataTransferAcknowledge)
     : _dataTransferDecodeFn(std::move(dataTransferDecode))
@@ -345,10 +347,14 @@ void NetworkManager::initialize() {
                 addConnection(n.syncPort(), remoteAddress);
 
                 _networkConnections.back()->setDecodeFunction(
-                    [](const char* data, int length) {
-                        std::vector<char> d(data, data + length);
-                        d.push_back('\0');
-                        Log::Info(std::format("[client]: {} [end]", d.data()));
+                    [](std::span<const std::byte> data) {
+                        std::string_view msg = std::string_view(
+                            reinterpret_cast<const char*>(data.data()),
+                            data.size()
+                        );
+                        // The message ends at the first null character
+                        msg = msg.substr(0, msg.find('\0'));
+                        Log::Info(std::format("[client]: {} [end]", msg));
                     }
                 );
 
@@ -420,14 +426,14 @@ std::optional<std::pair<double, double>> NetworkManager::sync(SyncMode sm) const
             // Iterate counter
             const int currentFrame = connection->iterateFrameCounter();
 
-            unsigned char* dataBlock = SharedData::instance().dataBlock();
-            std::memcpy(dataBlock + 1, &currentFrame, sizeof(currentFrame));
-            std::memcpy(dataBlock + 5, &currentSize, sizeof(currentSize));
-
-            connection->sendData(
-                SharedData::instance().dataBlock(),
-                SharedData::instance().dataSize()
+            const std::span<std::byte> dataBlock = SharedData::instance().dataBlock();
+            Network::writeHeader(
+                dataBlock,
+                Network::DataId,
+                currentFrame,
+                static_cast<uint32_t>(currentSize)
             );
+            connection->sendData(dataBlock);
         }
 
         if (hasFoundConnection) {
@@ -453,23 +459,20 @@ bool NetworkManager::isSyncComplete() const {
     return (counter == _nActiveSyncConnections);
 }
 
-void NetworkManager::transferData(const void* data, int length, int packageId) const {
-    std::vector<char> buffer;
-    prepareTransferData(data, buffer, length, packageId);
+void NetworkManager::transferData(std::span<const std::byte> data, int packageId) const {
+    const std::vector<std::byte> buffer = prepareTransferData(data, packageId);
     for (Network* connection : _dataTransferConnections) {
         if (connection->isConnected()) {
-            connection->sendData(buffer.data(), length);
+            connection->sendData(buffer);
         }
     }
 }
 
-void NetworkManager::transferData(const void* data, int length, int packageId,
+void NetworkManager::transferData(std::span<const std::byte> data, int packageId,
                                   const Network& connection) const
 {
     if (connection.isConnected()) {
-        std::vector<char> buffer;
-        prepareTransferData(data, buffer, length, packageId);
-        connection.sendData(buffer.data(), length);
+        connection.sendData(prepareTransferData(data, packageId));
     }
 }
 
@@ -559,17 +562,11 @@ void NetworkManager::updateConnectionStatus(Network& connection) {
                 if (!syncConnection->isConnected()) {
                     continue;
                 }
-                std::array<char, Network::HeaderSize> data = {};
-                std::ranges::fill(data, Network::DefaultId);
-                data[0] = Network::ConnectedId;
-                syncConnection->sendData(&data, Network::HeaderSize);
+                syncConnection->sendData(headerMessage(Network::ConnectedId));
             }
             for (Network* dataConnection : _dataTransferConnections) {
                 if (dataConnection->isConnected()) {
-                    std::array<char, Network::HeaderSize> data = {};
-                    std::ranges::fill(data, Network::DefaultId);
-                    data[0] = Network::ConnectedId;
-                    dataConnection->sendData(&data, Network::HeaderSize);
+                    dataConnection->sendData(headerMessage(Network::ConnectedId));
                 }
             }
         }

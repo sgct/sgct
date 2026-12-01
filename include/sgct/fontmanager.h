@@ -16,9 +16,11 @@
 #include <sgct/font.h>
 #include <sgct/glm.h>
 #include <sgct/shaderprogram.h>
+#include <functional>
 #include <map>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <utility>
 
 // Forward declaration of the FreeType type, which has to match FreeType's definition
@@ -117,7 +119,7 @@ public:
      * \param height Height in  pixels for the font
      * \return Pointer to the font face, `nullptr` if not found
      */
-    Font* font(const std::string& name, unsigned int height = 10);
+    Font* font(std::string_view name, unsigned int height = 10);
 
     /**
      * Binds the font shader and also sets the four uniform values for the
@@ -139,17 +141,31 @@ private:
      * \param height Height of the font in pixels
      * \return Pointer to the newly created font, nullptr if something went wrong
      */
-    std::unique_ptr<Font> createFont(const std::string& name, int height);
+    std::unique_ptr<Font> createFont(std::string_view name, int height);
 
     static FontManager* _instance;
 
     FT_Library _library;
 
     /// Holds all predefined font paths for generating font glyphs
-    std::map<std::string, std::string> _fontPaths;
+    std::map<std::string, std::string, std::less<>> _fontPaths;
+
+    /// Compares the keys of #_fontMap, also with a `std::string_view` as the name, so
+    /// that looking up a font does not have to create a `std::string`
+    struct FontKeyLess {
+        using is_transparent = void;
+
+        template <typename Lhs, typename Rhs>
+        bool operator()(const Lhs& lhs, const Rhs& rhs) const {
+            return std::pair<std::string_view, unsigned int>(lhs.first, lhs.second) <
+                std::pair<std::string_view, unsigned int>(rhs.first, rhs.second);
+        }
+    };
 
     /// All generated fonts
-    std::map<std::pair<std::string, unsigned int>, std::unique_ptr<Font>> _fontMap;
+    std::map<
+        std::pair<std::string, unsigned int>, std::unique_ptr<Font>, FontKeyLess
+    > _fontMap;
 
     ShaderProgram _shader;
     int _mvpLocation = -1;

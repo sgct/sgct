@@ -33,6 +33,8 @@
 #include <mutex>
 #include <ranges>
 #include <stdexcept>
+#include <stop_token>
+#include <thread>
 
 #ifdef WIN32
 #include <glad/glad_wgl.h>
@@ -56,9 +58,6 @@ namespace {
     constexpr bool RunFrameLockCheckThread = true;
     constexpr std::chrono::milliseconds FrameLockTimeout(100);
 
-    bool sRunUpdateFrameLockLoop = true;
-    std::mutex FrameSync;
-
     // Callback wrappers for GLFW
     std::function<void(Key, Modifier, Action, int, Window*)> gKeyboardCallback = nullptr;
     std::function<void(unsigned int, int, Window*)> gCharCallback = nullptr;
@@ -70,13 +69,8 @@ namespace {
 
     // For feedback: Breaks a frame lock wait condition every time interval
     // (FrameLockTimeout) in order to print waiting message.
-    void updateFrameLockLoop(void*) {
-        bool run = true;
-
-        while (run) {
-            FrameSync.lock();
-            run = sRunUpdateFrameLockLoop;
-            FrameSync.unlock();
+    void updateFrameLockLoop(std::stop_token stopToken) {
+        while (!stopToken.stop_requested()) {
             NetworkManager::notifyAll();
             std::this_thread::sleep_for(FrameLockTimeout);
         }
@@ -417,7 +411,7 @@ void Engine::initialize() {
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 
     if (RunFrameLockCheckThread && ClusterManager::instance().numberOfNodes() > 1) {
-        _thread = std::make_unique<std::thread>(updateFrameLockLoop, nullptr);
+        _thread = std::jthread(updateFrameLockLoop);
     }
 
     // Window resolution may have been set by the config. However, it only sets a pending
@@ -599,16 +593,11 @@ Engine::~Engine() {
     gMouseScrollCallback = nullptr;
     gDropCallback = nullptr;
 
-    // kill thread
-    if (_thread) {
+    // The thread has to be finished before the network is destroyed below
+    if (_thread.joinable()) {
         Log::Debug("Waiting for frameLock thread to finish");
-
-        FrameSync.lock();
-        sRunUpdateFrameLockLoop = false;
-        FrameSync.unlock();
-
-        _thread->join();
-        _thread = nullptr;
+        _thread.request_stop();
+        _thread.join();
         Log::Debug("Done");
     }
 

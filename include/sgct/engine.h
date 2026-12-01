@@ -25,6 +25,7 @@
 #include <filesystem>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -219,8 +220,10 @@ public:
         /// This function is called when the connection status changes
         void (*externalStatus)(bool) = nullptr;
 
-        /// This function is called when a TCP message is received
-        void (*dataTransferDecode)(void*, int, int, int) = nullptr;
+        /// This function is called when a data transfer package is received. The
+        /// parameters are the data of the package, the package id, and the id of the
+        /// connection on which it was received
+        void (*dataTransferDecode)(std::span<const std::byte>, int, int) = nullptr;
 
         /// This function is called when the connection status changes
         void (*dataTransferStatus)(bool, int) = nullptr;
@@ -599,7 +602,9 @@ private:
 
     Settings _settings;
 
-    std::unique_ptr<std::thread> _thread;
+    /// Wakes up the threads waiting for the other nodes regularly, see
+    /// `updateFrameLockLoop` in engine.cpp
+    std::jthread _thread;
 
     unsigned int _frameCounter = 0;
     unsigned int _shotCounter = 0;

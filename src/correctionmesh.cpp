@@ -272,21 +272,21 @@ void CorrectionMesh::CorrectionMeshGeometry::render() const {
 }
 
 void CorrectionMesh::renderQuadMesh() const {
-    TracyGpuZone("Render Quad mesh")
+    TracyGpuZone("Render Quad mesh");
     assert(_quadGeometry);
     _quadGeometry->render();
 }
 
 void CorrectionMesh::renderWarpMesh() const {
     if (_warpGeometry) {
-        TracyGpuZone("Render Warp mesh")
+        TracyGpuZone("Render Warp mesh");
         _warpGeometry->render();
     }
 }
 
 void CorrectionMesh::renderMaskMesh() const {
     if (_maskGeometry) {
-        TracyGpuZone("Render Mask mesh")
+        TracyGpuZone("Render Mask mesh");
         _maskGeometry->render();
     }
 }

@@ -268,13 +268,14 @@ void initializeBox() {
     glVertexArrayAttribBinding(box.vao, 1, 0);
 
     glEnableVertexArrayAttrib(box.vao, 2);
-    glVertexArrayAttribIFormat(
-        box.vao,
-        2,
-        1,
-        GL_UNSIGNED_BYTE,
-        offsetof(BoxVertex, textureId)
-    );
+    // (abock, 2026-12-14) The Intel Arc OpenGL driver ignores the vaobj parameter of
+    // glVertexArrayAttribIFormat and modifies the currently bound vertex array object
+    // instead, or does nothing if none is bound.  The texture id would then be read as a
+    // float attribute, leading to an invalid sampler index and a black box. Binding the
+    // VAO and using the non-DSA function works on all vendors
+    glBindVertexArray(box.vao);
+    glVertexAttribIFormat(2, 1, GL_UNSIGNED_BYTE, offsetof(BoxVertex, textureId));
+    glBindVertexArray(0);
     glVertexArrayAttribBinding(box.vao, 2, 0);
 
     constexpr std::array<BoxVertex, 2 * 3 * 6> Vertices = {

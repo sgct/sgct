@@ -92,8 +92,10 @@ def build_and_run(platform, testId, commit) {
 
     stage(platform + " - PIP") {
       dir("support/runner") {
+        // Use the pip of the same Python that runs the tests below, which also works when
+        // only Python's folder, but not its Scripts folder, is on the agent's PATH
         bat(
-          script: "pip install -r requirements.txt",
+          script: "python -m pip install -r requirements.txt",
           label: "Update Python packages"
         )
       }

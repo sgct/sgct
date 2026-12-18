@@ -66,35 +66,58 @@ namespace {
     constexpr int SendFlags = 0;
 #endif // MSG_NOSIGNAL
 
-    int receiveData(SGCT_SOCKET lsocket, char* buffer, int length, int flags) {
-        long iResult = 0;
-        int attempts = 1;
+#ifdef WIN32
+    // shutdown(SD_BOTH) need not wake a pending Winsock recv. Never leave a
+    // blocking operation outstanding when the peer stops sending or reading.
+    // A timeout only lets the caller check for shutdown, it is not an I/O error.
+    constexpr int ShutdownCheckMs = 100;
 
-        while (iResult < length) {
-            const long tmpRes = recv(lsocket, buffer + iResult, length - iResult, flags);
-            if (tmpRes > 0) {
-                iResult += tmpRes;
+    bool waitForSocket(SOCKET socket, short events) {
+        WSAPOLLFD fd = { socket, events, 0 };
+        return WSAPoll(&fd, 1, ShutdownCheckMs) != SOCKET_ERROR;
+    }
+#endif // WIN32
+
+    int receiveSome(SGCT_SOCKET socket, char* buffer, int length,
+                    const std::atomic_bool& stop)
+    {
+        int attempts = 0;
+        while (!stop) {
+            const int n = static_cast<int>(recv(socket, buffer, length, 0));
+            if (n != SOCKET_ERROR) {
+                return n;
             }
 #ifdef WIN32
-            else if (SGCT_ERRNO == WSAEINTR && attempts <= MaxNumberOfAttempts) {
+            const int error = SGCT_ERRNO;
+            if (error == WSAEWOULDBLOCK) {
+                if (!waitForSocket(socket, POLLRDNORM)) {
+                    return SOCKET_ERROR;
+                }
+                continue;
+            }
+            const bool interrupted = error == WSAEINTR;
 #else // ^^^^ WIN32 // !WIN32 vvvv
-            else if (SGCT_ERRNO == EINTR && attempts <= MaxNumberOfAttempts) {
+            const bool interrupted = errno == EINTR;
 #endif // WIN32
-                sgct::Log::Warning(std::format(
-                    "Receiving data after interrupted system error (attempt {})", attempts
-                ));
-                attempts++;
+            if (!interrupted || ++attempts > MaxNumberOfAttempts) {
+                return SOCKET_ERROR;
             }
-            else {
-                // Capture error
-                iResult = tmpRes;
-                break;
-            }
-            }
+        }
+        return 0;
+    }
 
-        // POXIX requires `recv` to return ssize_t which is -> long. We are not going to get
-        // enough data to fill this, so we should be fine
-        return static_cast<int>(iResult);
+    int receiveData(SGCT_SOCKET socket, char* buffer, int length,
+                    const std::atomic_bool& stop)
+    {
+        int received = 0;
+        while (received < length) {
+            const int n = receiveSome(socket, buffer + received, length - received, stop);
+            if (n <= 0) {
+                return n;
+            }
+            received += n;
+        }
+        return received;
     }
 
     void setOptions(SGCT_SOCKET socket, sgct::Network::ConnectionType connectionType) {
@@ -413,6 +436,7 @@ std::condition_variable& Network::startConnectionConditionVar() {
 }
 
 void Network::closeSocket(std::atomic<SGCT_SOCKET>& lSocket) {
+    const std::unique_lock lock(_connectionMutex);
     // Resetting the socket prevents it from being closed a second time, at which point
     // the operating system might have reused it for a different connection already
     const SGCT_SOCKET socket = lSocket.exchange(INVALID_SOCKET);
@@ -420,13 +444,18 @@ void Network::closeSocket(std::atomic<SGCT_SOCKET>& lSocket) {
         return;
     }
 
-    const std::unique_lock lock(_connectionMutex);
-
 #ifdef WIN32
     shutdown(socket, SD_BOTH);
-    closesocket(socket);
 #else // ^^^^ WIN32 // !WIN32 vvvv
     shutdown(socket, SHUT_RDWR);
+#endif // WIN32
+
+    // Invalidate and interrupt first, then let an in-flight send or poll
+    // finish before the operating system can reuse the handle.
+    const std::unique_lock sendLock(_sendMutex);
+#ifdef WIN32
+    closesocket(socket);
+#else // ^^^^ WIN32 // !WIN32 vvvv
     close(socket);
 #endif // WIN32
 }
@@ -554,7 +583,9 @@ void Network::updateBuffer(std::vector<char>& buffer, uint32_t reqSize,
 int Network::readSyncMessage(std::array<char, HeaderSize>& header, int32_t& syncFrame,
                              uint32_t& dataSize, uint32_t& uncompressedDataSize)
 {
-    int iResult = receiveData(_socket, header.data(), static_cast<int>(HeaderSize), 0);
+    int iResult = receiveData(
+        _socket, header.data(), static_cast<int>(HeaderSize), _shouldTerminate
+    );
 
     if (iResult == static_cast<int>(HeaderSize)) {
         _headerId = header[0];
@@ -585,7 +616,7 @@ int Network::readSyncMessage(std::array<char, HeaderSize>& header, int32_t& sync
 
     // Get the data/message
     if (dataSize > 0) {
-        iResult = receiveData(_socket, _recvBuffer.data(), dataSize, 0);
+        iResult = receiveData(_socket, _recvBuffer.data(), dataSize, _shouldTerminate);
     }
 
     return iResult;
@@ -595,7 +626,9 @@ int Network::readDataTransferMessage(std::array<char, HeaderSize>& header,
                                      int32_t& packageId, uint32_t& dataSize,
                                      uint32_t& uncompressedDataSize)
 {
-    int iResult = receiveData(_socket, header.data(), static_cast<int>(HeaderSize), 0);
+    int iResult = receiveData(
+        _socket, header.data(), static_cast<int>(HeaderSize), _shouldTerminate
+    );
 
     if (iResult == static_cast<int>(HeaderSize)) {
         _headerId = header[0];
@@ -621,30 +654,14 @@ int Network::readDataTransferMessage(std::array<char, HeaderSize>& header,
 
     // Get the data/message
     if (dataSize > 0 && packageId > -1) {
-        iResult = receiveData(_socket, _recvBuffer.data(), dataSize, 0);
+        iResult = receiveData(_socket, _recvBuffer.data(), dataSize, _shouldTerminate);
     }
 
     return iResult;
 }
 
 int Network::readExternalMessage() {
-    long iResult = recv(_socket, _recvBuffer.data(), _bufferSize, 0);
-
-    // If read fails try for x attempts
-    int attempts = 1;
-#ifdef WIN32
-    while (iResult <= 0 && SGCT_ERRNO == WSAEINTR && attempts <= MaxNumberOfAttempts) {
-#else // ^^^^ WIN32 // !WIN32 vvvv
-    while (iResult <= 0 && SGCT_ERRNO == EINTR && attempts <= MaxNumberOfAttempts) {
-#endif // WIN32
-        iResult = recv(_socket, _recvBuffer.data(), _bufferSize, 0);
-        Log::Info(std::format(
-            "Receiving data after interrupted system error (attempt {})", attempts
-        ));
-        attempts++;
-    }
-
-    return static_cast<int>(iResult);
+    return receiveSome(_socket, _recvBuffer.data(), _bufferSize, _shouldTerminate);
 }
 
 void Network::communicationHandler() {
@@ -685,6 +702,16 @@ void Network::communicationHandler() {
             return;
         }
     }
+
+#ifdef WIN32
+    // Only change connected sockets, leaving connect and accept blocking.
+    u_long nonBlocking = 1;
+    if (ioctlsocket(_socket, FIONBIO, &nonBlocking) == SOCKET_ERROR) {
+        const int error = SGCT_ERRNO;
+        closeSocket(_socket);
+        throw Err(5015, std::format("Failed to set nonblocking mode: {}", error));
+    }
+#endif // WIN32
 
     {
         const std::unique_lock lock(_connectionMutex);
@@ -868,7 +895,7 @@ void Network::sendData(std::span<const std::byte> data) const {
     // sends the sync data. A message must not be interrupted by another message
     const std::unique_lock lock(_sendMutex);
 
-    while (!data.empty()) {
+    while (!data.empty() && !_shouldTerminate) {
         const long sentLen = send(
             _socket,
             reinterpret_cast<const char*>(data.data()),
@@ -876,6 +903,14 @@ void Network::sendData(std::span<const std::byte> data) const {
             SendFlags
         );
         if (sentLen == SOCKET_ERROR) {
+#ifdef WIN32
+            if (SGCT_ERRNO == WSAEWOULDBLOCK && waitForSocket(_socket, POLLWRNORM)) {
+                continue;
+            }
+#endif // WIN32
+            if (_shouldTerminate) {
+                return;
+            }
             throw Err(5014, std::format("Send data failed: {}", SGCT_ERRNO));
         }
         data = data.subspan(static_cast<size_t>(sentLen));
@@ -915,43 +950,46 @@ void Network::closeNetwork() {
 void Network::initShutdown() {
     ZoneScoped;
 
-    if (_isConnected) {
-        // The disconnect message has to fill the complete header
-        constexpr std::array<char, HeaderSize> GameOver = {
-            DisconnectId, 24, '\r', '\n', 27, '\r', '\n', '\0',
-            DefaultId, DefaultId, DefaultId, DefaultId, DefaultId
-        };
-        try {
-            sendData(std::as_bytes(std::span(GameOver)));
-        }
-        catch (const std::runtime_error& e) {
-            // This function is called while destroying the NetworkManager, so the error
-            // must not escape. The other side might have closed the connection already,
-            // in which case the shutdown of this and the other connections continues
-            Log::Warning(std::format(
-                "Could not send disconnect message on connection {}: {}", _id, e.what()
-            ));
-        }
-    }
-
     Log::Info(std::format("Closing connection {}", _id));
 
+    bool failedToSend = false;
     {
-        ZoneScopedN("Decoder callback lock");
         const std::unique_lock lock(_connectionMutex);
         _decoderCallback = nullptr;
-        _isConnected = false;
-        _shouldTerminate = true;
 
-        // Interrupt recv but keep its handle valid until the reader finishes.
+        // A disconnect is best effort. Never wait behind a stalled sender or
+        // interleave the header with an in-flight message.
+        const std::unique_lock sendLock(_sendMutex, std::try_to_lock);
+        _shouldTerminate = true;
         const SGCT_SOCKET socket = _socket.load();
+        if (sendLock && _isConnected && socket != INVALID_SOCKET) {
+            constexpr std::array<char, HeaderSize> GameOver = {
+                DisconnectId, 24, '\r', '\n', 27, '\r', '\n', '\0',
+                DefaultId, DefaultId, DefaultId, DefaultId, DefaultId
+            };
+#ifdef WIN32
+            constexpr int Flags = SendFlags;
+#else // ^^^^ WIN32 // !WIN32 vvvv
+            constexpr int Flags = SendFlags | MSG_DONTWAIT;
+#endif // WIN32
+            constexpr int Size = static_cast<int>(HeaderSize);
+            failedToSend = send(socket, GameOver.data(), Size, Flags) != Size;
+        }
+        _isConnected = false;
+
+        // Keep the handle valid until the communication thread finishes.
         if (socket != INVALID_SOCKET) {
 #ifdef WIN32
             shutdown(socket, SD_BOTH);
-#else
+#else // ^^^^ WIN32 // !WIN32 vvvv
             shutdown(socket, SHUT_RDWR);
-#endif
+#endif // WIN32
         }
+    }
+    if (failedToSend) {
+        Log::Warning(std::format(
+            "Could not send disconnect message on connection {}", _id
+        ));
     }
 
     // Wake up the connection handler thread (in order to finish)

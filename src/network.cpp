@@ -672,6 +672,9 @@ void Network::communicationHandler() {
         }
 
         if (_socket == INVALID_SOCKET) {
+            if (_shouldTerminate) {
+                return; // Closing the listener interrupts accept.
+            }
             Log::Error(
                 std::format("Accept connection {} failed. Error: {}", _id, SGCT_ERRNO)
             );
@@ -683,7 +686,13 @@ void Network::communicationHandler() {
         }
     }
 
-    setConnectedStatus(true);
+    {
+        const std::unique_lock lock(_connectionMutex);
+        if (_shouldTerminate) {
+            return; // closeNetwork releases a socket accepted during shutdown.
+        }
+        _isConnected = true;
+    }
     Log::Info(std::format("Connection {} established", _id));
 
     if (_updateCallback) {
@@ -735,6 +744,10 @@ void Network::communicationHandler() {
         }
         else {
             iResult = readExternalMessage();
+        }
+
+        if (_shouldTerminate) {
+            break; // Local shutdown interrupted the read.
         }
 
         // Handle failed receive
@@ -796,6 +809,7 @@ void Network::communicationHandler() {
             if (isDisconnectPackage(recvHeader.data())) {
                 setConnectedStatus(false);
                 Log::Info(std::format("File connection {} terminated", _id));
+                break;
             }
             //  Handle communication
             else {
@@ -884,6 +898,9 @@ void Network::closeNetwork() {
         _commThread.join();
     }
 
+    // Also cover shutdown before the receive thread starts or finishes accepting.
+    closeSocket(_socket);
+
     // The callbacks are used by the threads, so they can only be removed after the
     // threads have finished
     _decoderCallback = nullptr;
@@ -923,13 +940,18 @@ void Network::initShutdown() {
         ZoneScopedN("Decoder callback lock");
         const std::unique_lock lock(_connectionMutex);
         _decoderCallback = nullptr;
-    }
-
-    _isConnected = false;
-    {
-        // The connection handler checks this value while holding the mutex
-        const std::unique_lock lock(_connectionMutex);
+        _isConnected = false;
         _shouldTerminate = true;
+
+        // Interrupt recv but keep its handle valid until the reader finishes.
+        const SGCT_SOCKET socket = _socket.load();
+        if (socket != INVALID_SOCKET) {
+#ifdef WIN32
+            shutdown(socket, SD_BOTH);
+#else
+            shutdown(socket, SHUT_RDWR);
+#endif
+        }
     }
 
     // Wake up the connection handler thread (in order to finish)
@@ -937,7 +959,6 @@ void Network::initShutdown() {
         _startConnectionCond.notify_all();
     }
 
-    closeSocket(_socket);
     closeSocket(_listenSocket);
 }
 

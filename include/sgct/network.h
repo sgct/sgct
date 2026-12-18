@@ -74,8 +74,7 @@ public:
 
     /**
      * Waits for the threads of this connection to finish and removes the callbacks. The
-     * threads only finish after #initShutdown was called, which closes the sockets that
-     * they might be blocked on.
+     * threads only finish after #initShutdown was called to interrupt socket I/O.
      */
     void closeNetwork();
     void initShutdown();
@@ -169,7 +168,7 @@ private:
     void communicationHandler();
     void connectionHandler();
 
-    // The sockets are closed by the main thread while the communication thread uses them
+    // The main thread interrupts I/O. The reader keeps its socket until it exits.
     std::atomic<SGCT_SOCKET> _socket;
     std::atomic<SGCT_SOCKET> _listenSocket;
 

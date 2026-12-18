@@ -228,7 +228,10 @@ NetworkManager::NetworkManager(NetworkMode nm,
 NetworkManager::~NetworkManager() {
     ZoneScoped;
 
-    _isRunning = false;
+    {
+        const std::unique_lock lock(mutex::DataSync);
+        _isRunning = false;
+    }
     notifyAll();
 
     // Signal to terminate
@@ -453,6 +456,7 @@ std::optional<std::pair<double, double>> NetworkManager::sync(SyncMode sm) const
 }
 
 bool NetworkManager::isSyncComplete() const {
+    const std::unique_lock lock(mutex::DataSync);
     const unsigned int counter = static_cast<unsigned int>(
         std::ranges::count_if(_syncConnections, &Network::isUpdated)
     );
@@ -502,15 +506,20 @@ const Network& NetworkManager::syncConnection(int index) const {
 void NetworkManager::updateConnectionStatus(Network& connection) {
     Log::Debug(std::format("Updating status for connection {}", connection.id()));
 
-    int nConnections = 0;
-    int nConnectedSync = 0;
-    int nConnectedDataTransfer = 0;
+    // Both connection threads report independently. Count and publish under the
+    // same lock so an older snapshot cannot overwrite a more recent one.
+    std::unique_lock lock(mutex::DataSync);
+    if (!_isRunning) {
+        return;
+    }
 
-    mutex::DataSync.lock();
-    int totalNConnections = static_cast<int>(_networkConnections.size());
-    int totalNSyncConnections = static_cast<int>(_syncConnections.size());
-    int totalNTransferConnections = static_cast<int>(_dataTransferConnections.size());
-    mutex::DataSync.unlock();
+    unsigned int nConnections = 0;
+    unsigned int nConnectedSync = 0;
+    unsigned int nConnectedDataTransfer = 0;
+
+    const size_t totalNConnections = _networkConnections.size();
+    const size_t totalNSyncConnections = _syncConnections.size();
+    const size_t totalNTransferConnections = _dataTransferConnections.size();
 
     // Count connections
     for (const std::unique_ptr<Network>& conn : _networkConnections) {
@@ -525,6 +534,23 @@ void NetworkManager::updateConnectionStatus(Network& connection) {
         }
     }
 
+    // The data transfer connection can come up before the sync connection.
+    // Only the loss of an established sync connection stops a client.
+    if (!_isServer && _nActiveSyncConnections > 0 && nConnectedSync == 0) {
+        _isRunning = false;
+    }
+    _nActiveConnections = nConnections;
+    _nActiveSyncConnections = nConnectedSync;
+    _nActiveDataTransferConnections = nConnectedDataTransfer;
+
+    const bool allNodesConnected =
+        (nConnectedSync == totalNSyncConnections) &&
+        (nConnectedDataTransfer == totalNTransferConnections);
+    if (_isServer) {
+        _allNodesConnected = allNodesConnected;
+    }
+    lock.unlock();
+
     Log::Info(std::format(
         "Number of active connections {} of {}", nConnections, totalNConnections
     ));
@@ -536,26 +562,7 @@ void NetworkManager::updateConnectionStatus(Network& connection) {
         nConnectedDataTransfer, totalNTransferConnections
     ));
 
-    mutex::DataSync.lock();
-    _nActiveConnections = nConnections;
-    _nActiveSyncConnections = nConnectedSync;
-    _nActiveDataTransferConnections = nConnectedDataTransfer;
-
-    // If client disconnects then it cannot run anymore
-    if (_nActiveSyncConnections == 0 && !_isServer) {
-        _isRunning = false;
-    }
-    mutex::DataSync.unlock();
-
     if (_isServer) {
-        mutex::DataSync.lock();
-        // Local copy (thread safe)
-        const bool allNodesConnected =
-            (nConnectedSync == totalNSyncConnections) &&
-            (nConnectedDataTransfer == totalNTransferConnections);
-        _allNodesConnected = allNodesConnected;
-        mutex::DataSync.unlock();
-
         // Send cluster connected message to clients
         if (allNodesConnected) {
             for (Network* syncConnection : _syncConnections) {

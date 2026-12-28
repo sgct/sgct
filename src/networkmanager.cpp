@@ -407,6 +407,17 @@ std::optional<std::pair<double, double>> NetworkManager::sync(SyncMode sm) const
     if (_syncConnections.empty()) {
         return std::nullopt;
     }
+    // A peer can disappear at any time, also in the middle of a send. The receiving thread
+    // of the connection handles the disconnect. Here, it must not stop this frame from
+    // being sent to the other nodes, or end the render loop
+    auto send = [](const Network& connection, auto&& fn) {
+        try {
+            fn();
+        }
+        catch (const Error& e) {
+            Log::Warning(std::format("Connection {}: {}", connection.id(), e.what()));
+        }
+    };
     if (sm == SyncMode::SendDataToClients) {
         double maxTime = -std::numeric_limits<double>::max();
         double minTime = std::numeric_limits<double>::max();
@@ -436,7 +447,7 @@ std::optional<std::pair<double, double>> NetworkManager::sync(SyncMode sm) const
                 currentFrame,
                 static_cast<uint32_t>(currentSize)
             );
-            connection->sendData(dataBlock);
+            send(*connection, [&]() { connection->sendData(dataBlock); });
         }
 
         if (hasFoundConnection) {
@@ -448,7 +459,7 @@ std::optional<std::pair<double, double>> NetworkManager::sync(SyncMode sm) const
             if (!connection->isServer() && connection->isConnected()) {
                 // The servers's render function is locked until a message starting with
                 // the ack-byte is received.
-                connection->pushClientMessage();
+                send(*connection, [&]() { connection->pushClientMessage(); });
             }
         }
     }
@@ -548,7 +559,9 @@ void NetworkManager::updateConnectionStatus(Network& connection) {
         (nConnectedDataTransfer == totalNTransferConnections);
     if (_isServer) {
         _allNodesConnected = allNodesConnected;
+        _clusterHasStarted = _clusterHasStarted || allNodesConnected;
     }
+    const bool clusterHasStarted = _clusterHasStarted;
     lock.unlock();
 
     Log::Info(std::format(
@@ -563,17 +576,20 @@ void NetworkManager::updateConnectionStatus(Network& connection) {
     ));
 
     if (_isServer) {
-        // Send cluster connected message to clients
-        if (allNodesConnected) {
-            for (Network* syncConnection : _syncConnections) {
-                if (!syncConnection->isConnected()) {
+        // Send cluster connected message to clients. Once the cluster has started, a client
+        // that reconnects gets it as well while other nodes are missing. Otherwise a single
+        // broken node would keep all other restarted nodes waiting
+        if (clusterHasStarted && connection.isConnected()) {
+            for (const std::unique_ptr<Network>& conn : _networkConnections) {
+                if (!conn->isConnected()) {
                     continue;
                 }
-                syncConnection->sendData(headerMessage(Network::ConnectedId));
-            }
-            for (Network* dataConnection : _dataTransferConnections) {
-                if (dataConnection->isConnected()) {
-                    dataConnection->sendData(headerMessage(Network::ConnectedId));
+                try {
+                    conn->sendData(headerMessage(Network::ConnectedId));
+                }
+                catch (const Error& e) {
+                    // That node is gone. Its own thread handles the disconnect
+                    Log::Warning(std::format("Connection {}: {}", conn->id(), e.what()));
                 }
             }
         }

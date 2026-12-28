@@ -149,6 +149,8 @@ private:
     bool _isServer = true;
     bool _isRunning = true;
     bool _allNodesConnected = false;
+    // Server only: all nodes have been connected at some point
+    bool _clusterHasStarted = false;
     const NetworkMode _mode;
     unsigned int _nActiveConnections = 0;
     unsigned int _nActiveSyncConnections = 0;

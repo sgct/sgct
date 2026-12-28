@@ -477,8 +477,15 @@ bool NetworkManager::isSyncComplete() const {
 void NetworkManager::transferData(std::span<const std::byte> data, int packageId) const {
     const std::vector<std::byte> buffer = prepareTransferData(data, packageId);
     for (Network* connection : _dataTransferConnections) {
-        if (connection->isConnected()) {
+        if (!connection->isConnected()) {
+            continue;
+        }
+        try {
             connection->sendData(buffer);
+        }
+        catch (const Error& e) {
+            // That node is gone. Its own thread handles the disconnect
+            Log::Warning(std::format("Connection {}: {}", connection->id(), e.what()));
         }
     }
 }
@@ -486,8 +493,15 @@ void NetworkManager::transferData(std::span<const std::byte> data, int packageId
 void NetworkManager::transferData(std::span<const std::byte> data, int packageId,
                                   const Network& connection) const
 {
-    if (connection.isConnected()) {
+    if (!connection.isConnected()) {
+        return;
+    }
+    try {
         connection.sendData(prepareTransferData(data, packageId));
+    }
+    catch (const Error& e) {
+        // That node is gone. Its own thread handles the disconnect
+        Log::Warning(std::format("Connection {}: {}", connection.id(), e.what()));
     }
 }
 

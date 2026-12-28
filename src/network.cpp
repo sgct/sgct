@@ -22,6 +22,7 @@
 #include <arpa/inet.h>
 #include <cerrno>
 #include <netdb.h>
+#include <poll.h>
 #include <unistd.h>
 #define SOCKET_ERROR (-1)
 #define INVALID_SOCKET (~0)
@@ -66,15 +67,23 @@ namespace {
     constexpr int SendFlags = 0;
 #endif // MSG_NOSIGNAL
 
-#ifdef WIN32
     // shutdown(SD_BOTH) need not wake a pending Winsock recv. Never leave a
     // blocking operation outstanding when the peer stops sending or reading.
     // A timeout only lets the caller check for shutdown, it is not an I/O error.
     constexpr int ShutdownCheckMs = 100;
 
+    // How long a server waits for a client that does not accept any data
+    constexpr std::chrono::seconds SendTimeout = std::chrono::seconds(5);
+
+#ifdef WIN32
     bool waitForSocket(SOCKET socket, short events) {
         WSAPOLLFD fd = { socket, events, 0 };
         return WSAPoll(&fd, 1, ShutdownCheckMs) != SOCKET_ERROR;
+    }
+#else // ^^^^ WIN32 // !WIN32 vvvv
+    bool waitForSocket(int socket, short events) {
+        pollfd fd = { socket, events, 0 };
+        return poll(&fd, 1, ShutdownCheckMs) != SOCKET_ERROR || errno == EINTR;
     }
 #endif // WIN32
 
@@ -891,30 +900,69 @@ void Network::communicationHandler() {
 void Network::sendData(std::span<const std::byte> data) const {
     ZoneScoped;
 
+    using Clock = std::chrono::steady_clock;
+
+#ifdef WIN32
+    // The socket is nonblocking already
+    constexpr int Flags = SendFlags;
+    constexpr int WouldBlock = WSAEWOULDBLOCK;
+    constexpr short Writable = POLLWRNORM;
+#else // ^^^^ WIN32 // !WIN32 vvvv
+    constexpr int Flags = SendFlags | MSG_DONTWAIT;
+    constexpr int WouldBlock = EWOULDBLOCK;
+    constexpr short Writable = POLLOUT;
+#endif // WIN32
+
     // The connection status is sent from the communication threads while the main thread
     // sends the sync data. A message must not be interrupted by another message
-    const std::unique_lock lock(_sendMutex);
+    std::unique_lock lock(_sendMutex);
 
+    Clock::time_point lastProgress = Clock::now();
     while (!data.empty() && !_shouldTerminate) {
-        const long sentLen = send(
+        const long sentLen = static_cast<long>(send(
             _socket,
             reinterpret_cast<const char*>(data.data()),
             static_cast<int>(data.size()),
-            SendFlags
-        );
+            Flags
+        ));
         if (sentLen == SOCKET_ERROR) {
-#ifdef WIN32
-            if (SGCT_ERRNO == WSAEWOULDBLOCK && waitForSocket(_socket, POLLWRNORM)) {
+            const int error = SGCT_ERRNO;
+            const bool isStuck =
+                _isServer && Clock::now() - lastProgress > SendTimeout;
+            if (error == WouldBlock && !isStuck && waitForSocket(_socket, Writable)) {
                 continue;
             }
-#endif // WIN32
             if (_shouldTerminate) {
                 return;
             }
-            throw Err(5014, std::format("Send data failed: {}", SGCT_ERRNO));
+            if (error == WouldBlock && isStuck) {
+                // Closing the socket needs the mutex as well
+                lock.unlock();
+                disconnect();
+                throw Err(5016, std::format(
+                    "No data accepted for {} s. Disconnecting", SendTimeout.count()
+                ));
+            }
+            throw Err(5014, std::format("Send data failed: {}", error));
         }
         data = data.subspan(static_cast<size_t>(sentLen));
+        lastProgress = Clock::now();
     }
+}
+
+void Network::disconnect() const {
+    // Only interrupts the socket. The communication thread notices it and cleans up. The
+    // mutex keeps the handle valid
+    const std::unique_lock lock(_connectionMutex);
+    const SGCT_SOCKET socket = _socket.load();
+    if (socket == INVALID_SOCKET) {
+        return;
+    }
+#ifdef WIN32
+    shutdown(socket, SD_BOTH);
+#else // ^^^^ WIN32 // !WIN32 vvvv
+    shutdown(socket, SHUT_RDWR);
+#endif // WIN32
 }
 
 void Network::closeNetwork() {

@@ -690,13 +690,14 @@ void Engine::frameLockPreStage() {
 
     const ClusterManager& cm = ClusterManager::instance();
     const double t0 = glfwGetTime();
+    double nextTimeout = _settings.syncTimeout;
     // The mutex has to be held while checking the condition, as a notification between
     // the check and the wait would be lost otherwise
     std::unique_lock lock(NetworkManager::condMutex);
     while (!cm.ignoreSync() && nm.isRunning() && !nm.isSyncComplete()) {
-        NetworkManager::cond.wait(lock);
+        NetworkManager::cond.wait_for(lock, std::chrono::seconds(1));
 
-        if (glfwGetTime() - t0 <= 1.0) {
+        if (glfwGetTime() - t0 <= 1.0 || nm.isSyncComplete()) {
             continue;
         }
 
@@ -713,11 +714,14 @@ void Engine::frameLockPreStage() {
             ));
         }
 
-        if (glfwGetTime() - t0 > _settings.syncTimeout) {
-            throw Err(
-                3004,
-                std::format("No sync signal from server for {} s", _settings.syncTimeout)
-            );
+        // The server can be busy or halted, and continue later. If it is gone instead, the
+        // connection closes, which ends this loop
+        if (glfwGetTime() - t0 > nextTimeout) {
+            Log::Error(std::format(
+                "No sync signal from server for {} s. Waiting for it to continue",
+                nextTimeout
+            ));
+            nextTimeout += std::max(_settings.syncTimeout, 1.f);
         }
     }
     lock.unlock();
@@ -753,9 +757,9 @@ void Engine::frameLockPostStage() {
     // the check and the wait would be lost otherwise
     std::unique_lock lock(NetworkManager::condMutex);
     while (nm.isRunning() && nm.activeConnectionsCount() > 0 && !nm.isSyncComplete()) {
-        NetworkManager::cond.wait(lock);
+        NetworkManager::cond.wait_for(lock, std::chrono::seconds(1));
 
-        if (glfwGetTime() - t0 <= 1.0) {
+        if (glfwGetTime() - t0 <= 1.0 || nm.isSyncComplete()) {
             continue;
         }
         // More than a second
@@ -773,11 +777,19 @@ void Engine::frameLockPostStage() {
             }
         }
 
+        // The other nodes continue without the ones that do not answer. The loop ends when
+        // their connections are closed
         if (glfwGetTime() - t0 > _settings.syncTimeout) {
-            throw Err(
-                3005,
-                std::format("No sync signal from clients for {} s", _settings.syncTimeout)
-            );
+            for (int i = 0; i < nm.syncConnectionsCount(); i++) {
+                const Network& c = nm.syncConnection(i);
+                if (c.isConnected() && !c.isUpdated()) {
+                    Log::Error(std::format(
+                        "No sync signal from connection {} for {} s. Disconnecting it",
+                        c.id(), _settings.syncTimeout
+                    ));
+                    c.disconnect();
+                }
+            }
         }
     }
 

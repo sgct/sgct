@@ -155,8 +155,12 @@ namespace {
         constexpr float ScaleFactor = 2.f / 3.f;
         constexpr float AspectRatio = 1920.f / 1080.f;
 
-        int count;
+        int count = 0;
         GLFWmonitor** monitors = glfwGetMonitors(&count);
+        if (count == 0) {
+            // No monitor is connected
+            return glm::ivec2(1280, 720);
+        }
         monitorIndex = std::clamp(monitorIndex, 0, count - 1);
 
         const GLFWvidmode* mode = glfwGetVideoMode(monitors[monitorIndex]);
@@ -629,6 +633,11 @@ void Window::openWindow(GLFWwindow* share, bool isLastWindow) {
             }
         }
 
+        if (!mon) {
+            throw Err(8000, std::format(
+                "Window({}): No monitor is connected for the full screen window", _id
+            ));
+        }
         const GLFWvidmode* currentMode = glfwGetVideoMode(mon);
         _windowSize = glm::ivec2(currentMode->width, currentMode->height);
 

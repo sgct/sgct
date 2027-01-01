@@ -1,7 +1,7 @@
 SGCT
 Simple Graphics Cluster Toolkit
 
-Copyright (c) 2012-2026
+Copyright (c) 2012-2027
 Miroslav Andel, Linköping University
 Alexander Bock, Linköping University
 

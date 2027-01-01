@@ -86,7 +86,7 @@ packages for Windows and Linux.
 SGCT is licensed under the [3-clause BSD license](https://choosealicense.com/licenses/bsd-3-clause/)
 
 ```
-Copyright (c) 2012-2026
+Copyright (c) 2012-2027
 Miroslav Andel, Linköping University
 Alexander Bock, Linköping University
 

@@ -1,8 +1,8 @@
 ##########################################################################################
 #                                                                                        #
-# Common Compile Settings                                                                #
+# SGCT                                                                                   #
 #                                                                                        #
-# Copyright (c) 2025-2026                                                                #
+# Copyright (c) 2012-2027                                                                #
 #                                                                                        #
 # Permission is hereby granted, free of charge, to any person obtaining a copy of this   #
 # software and associated documentation files (the "Software"), to deal in the Software  #

@@ -74,8 +74,7 @@ public:
 
     /**
      * Waits for the threads of this connection to finish and removes the callbacks. The
-     * threads only finish after #initShutdown was called, which closes the sockets that
-     * they might be blocked on.
+     * threads only finish after #initShutdown was called to interrupt socket I/O.
      */
     void closeNetwork();
     void initShutdown();
@@ -129,11 +128,20 @@ public:
 
     /**
      * Sends the \p data over the connection. The function returns once all of the data
-     * was handed to the operating system.
+     * was handed to the operating system. A server disconnects a client that does not
+     * accept any data for several seconds, for example because its computer halted, as it
+     * would hold up all other clients.
      *
      * \throw Error If the data could not be sent
      */
     void sendData(std::span<const std::byte> data) const;
+
+    /**
+     * Ends the connection to the other side. The communication thread closes the socket
+     * and updates the connection status. A server then waits for the client to connect
+     * again.
+     */
+    void disconnect() const;
 
     /**
      * Iterates the send frame number and returns the new frame number.
@@ -169,7 +177,7 @@ private:
     void communicationHandler();
     void connectionHandler();
 
-    // The sockets are closed by the main thread while the communication thread uses them
+    // The main thread interrupts I/O. The reader keeps its socket until it exits.
     std::atomic<SGCT_SOCKET> _socket;
     std::atomic<SGCT_SOCKET> _listenSocket;
 

@@ -8,10 +8,12 @@
 
 #include <sgct/shareddata.h>
 
+#include <sgct/error.h>
 #include <sgct/log.h>
 #include <sgct/mutexes.h>
 #include <sgct/profiling.h>
 #include <cstring>
+#include <format>
 #include <span>
 #include <string>
 
@@ -131,6 +133,21 @@ int SharedData::bufferSize() {
     return static_cast<int>(_dataBlock.capacity());
 }
 
+void detail::requireBytes(const std::vector<std::byte>& buffer, unsigned int pos,
+                          size_t size)
+{
+    if (pos > buffer.size() || size > buffer.size() - pos) {
+        throw Error(
+            Error::Component::Network,
+            5029,
+            std::format(
+                "Shared data ends too early: {} bytes needed at position {} of {}",
+                size, pos, buffer.size()
+            )
+        );
+    }
+}
+
 template <>
 void serializeObject(std::vector<std::byte>& buffer, std::string_view value) {
     serializeObject(buffer, static_cast<uint32_t>(value.size()));
@@ -154,6 +171,7 @@ void deserializeObject(const std::vector<std::byte>& buffer, unsigned int& pos,
 {
     uint32_t size = 0;
     deserializeObject<uint32_t>(buffer, pos, size);
+    detail::requireBytes(buffer, pos, size * sizeof(std::string::value_type));
 
     value = std::string(
         reinterpret_cast<const char*>(buffer.data() + pos),
@@ -168,6 +186,7 @@ void deserializeObject(const std::vector<std::byte>& buffer, unsigned int& pos,
 {
     uint32_t size = 0;
     deserializeObject<uint32_t>(buffer, pos, size);
+    detail::requireBytes(buffer, pos, size * sizeof(std::wstring::value_type));
 
     value.resize(size);
     std::memcpy(

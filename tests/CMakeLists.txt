@@ -51,6 +51,10 @@ target_sources(
 )
 
 target_compile_features(SGCTTest PRIVATE cxx_std_23)
+if (WIN32)
+  target_sources(SGCTTest PRIVATE test_network.cpp)
+  target_link_libraries(SGCTTest PRIVATE ws2_32)
+endif ()
 target_compile_definitions(SGCTTest PUBLIC BASE_PATH="${PROJECT_SOURCE_DIR}")
 target_compile_definitions(
   SGCTTest

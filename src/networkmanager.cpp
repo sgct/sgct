@@ -228,7 +228,10 @@ NetworkManager::NetworkManager(NetworkMode nm,
 NetworkManager::~NetworkManager() {
     ZoneScoped;
 
-    _isRunning = false;
+    {
+        const std::unique_lock lock(mutex::DataSync);
+        _isRunning = false;
+    }
     notifyAll();
 
     // Signal to terminate
@@ -404,6 +407,17 @@ std::optional<std::pair<double, double>> NetworkManager::sync(SyncMode sm) const
     if (_syncConnections.empty()) {
         return std::nullopt;
     }
+    // A peer can disappear at any time, also in the middle of a send. The receiving thread
+    // of the connection handles the disconnect. Here, it must not stop this frame from
+    // being sent to the other nodes, or end the render loop
+    auto send = [](const Network& connection, auto&& fn) {
+        try {
+            fn();
+        }
+        catch (const Error& e) {
+            Log::Warning(std::format("Connection {}: {}", connection.id(), e.what()));
+        }
+    };
     if (sm == SyncMode::SendDataToClients) {
         double maxTime = -std::numeric_limits<double>::max();
         double minTime = std::numeric_limits<double>::max();
@@ -433,7 +447,7 @@ std::optional<std::pair<double, double>> NetworkManager::sync(SyncMode sm) const
                 currentFrame,
                 static_cast<uint32_t>(currentSize)
             );
-            connection->sendData(dataBlock);
+            send(*connection, [&]() { connection->sendData(dataBlock); });
         }
 
         if (hasFoundConnection) {
@@ -445,7 +459,7 @@ std::optional<std::pair<double, double>> NetworkManager::sync(SyncMode sm) const
             if (!connection->isServer() && connection->isConnected()) {
                 // The servers's render function is locked until a message starting with
                 // the ack-byte is received.
-                connection->pushClientMessage();
+                send(*connection, [&]() { connection->pushClientMessage(); });
             }
         }
     }
@@ -453,6 +467,7 @@ std::optional<std::pair<double, double>> NetworkManager::sync(SyncMode sm) const
 }
 
 bool NetworkManager::isSyncComplete() const {
+    const std::unique_lock lock(mutex::DataSync);
     const unsigned int counter = static_cast<unsigned int>(
         std::ranges::count_if(_syncConnections, &Network::isUpdated)
     );
@@ -462,8 +477,15 @@ bool NetworkManager::isSyncComplete() const {
 void NetworkManager::transferData(std::span<const std::byte> data, int packageId) const {
     const std::vector<std::byte> buffer = prepareTransferData(data, packageId);
     for (Network* connection : _dataTransferConnections) {
-        if (connection->isConnected()) {
+        if (!connection->isConnected()) {
+            continue;
+        }
+        try {
             connection->sendData(buffer);
+        }
+        catch (const Error& e) {
+            // That node is gone. Its own thread handles the disconnect
+            Log::Warning(std::format("Connection {}: {}", connection->id(), e.what()));
         }
     }
 }
@@ -471,8 +493,15 @@ void NetworkManager::transferData(std::span<const std::byte> data, int packageId
 void NetworkManager::transferData(std::span<const std::byte> data, int packageId,
                                   const Network& connection) const
 {
-    if (connection.isConnected()) {
+    if (!connection.isConnected()) {
+        return;
+    }
+    try {
         connection.sendData(prepareTransferData(data, packageId));
+    }
+    catch (const Error& e) {
+        // That node is gone. Its own thread handles the disconnect
+        Log::Warning(std::format("Connection {}: {}", connection.id(), e.what()));
     }
 }
 
@@ -502,15 +531,20 @@ const Network& NetworkManager::syncConnection(int index) const {
 void NetworkManager::updateConnectionStatus(Network& connection) {
     Log::Debug(std::format("Updating status for connection {}", connection.id()));
 
-    int nConnections = 0;
-    int nConnectedSync = 0;
-    int nConnectedDataTransfer = 0;
+    // Both connection threads report independently. Count and publish under the
+    // same lock so an older snapshot cannot overwrite a more recent one.
+    std::unique_lock lock(mutex::DataSync);
+    if (!_isRunning) {
+        return;
+    }
 
-    mutex::DataSync.lock();
-    int totalNConnections = static_cast<int>(_networkConnections.size());
-    int totalNSyncConnections = static_cast<int>(_syncConnections.size());
-    int totalNTransferConnections = static_cast<int>(_dataTransferConnections.size());
-    mutex::DataSync.unlock();
+    unsigned int nConnections = 0;
+    unsigned int nConnectedSync = 0;
+    unsigned int nConnectedDataTransfer = 0;
+
+    const size_t totalNConnections = _networkConnections.size();
+    const size_t totalNSyncConnections = _syncConnections.size();
+    const size_t totalNTransferConnections = _dataTransferConnections.size();
 
     // Count connections
     for (const std::unique_ptr<Network>& conn : _networkConnections) {
@@ -525,6 +559,25 @@ void NetworkManager::updateConnectionStatus(Network& connection) {
         }
     }
 
+    // The data transfer connection can come up before the sync connection.
+    // Only the loss of an established sync connection stops a client.
+    if (!_isServer && _nActiveSyncConnections > 0 && nConnectedSync == 0) {
+        _isRunning = false;
+    }
+    _nActiveConnections = nConnections;
+    _nActiveSyncConnections = nConnectedSync;
+    _nActiveDataTransferConnections = nConnectedDataTransfer;
+
+    const bool allNodesConnected =
+        (nConnectedSync == totalNSyncConnections) &&
+        (nConnectedDataTransfer == totalNTransferConnections);
+    if (_isServer) {
+        _allNodesConnected = allNodesConnected;
+        _clusterHasStarted = _clusterHasStarted || allNodesConnected;
+    }
+    const bool clusterHasStarted = _clusterHasStarted;
+    lock.unlock();
+
     Log::Info(std::format(
         "Number of active connections {} of {}", nConnections, totalNConnections
     ));
@@ -536,37 +589,21 @@ void NetworkManager::updateConnectionStatus(Network& connection) {
         nConnectedDataTransfer, totalNTransferConnections
     ));
 
-    mutex::DataSync.lock();
-    _nActiveConnections = nConnections;
-    _nActiveSyncConnections = nConnectedSync;
-    _nActiveDataTransferConnections = nConnectedDataTransfer;
-
-    // If client disconnects then it cannot run anymore
-    if (_nActiveSyncConnections == 0 && !_isServer) {
-        _isRunning = false;
-    }
-    mutex::DataSync.unlock();
-
     if (_isServer) {
-        mutex::DataSync.lock();
-        // Local copy (thread safe)
-        const bool allNodesConnected =
-            (nConnectedSync == totalNSyncConnections) &&
-            (nConnectedDataTransfer == totalNTransferConnections);
-        _allNodesConnected = allNodesConnected;
-        mutex::DataSync.unlock();
-
-        // Send cluster connected message to clients
-        if (allNodesConnected) {
-            for (Network* syncConnection : _syncConnections) {
-                if (!syncConnection->isConnected()) {
+        // Send cluster connected message to clients. Once the cluster has started, a client
+        // that reconnects gets it as well while other nodes are missing. Otherwise a single
+        // broken node would keep all other restarted nodes waiting
+        if (clusterHasStarted && connection.isConnected()) {
+            for (const std::unique_ptr<Network>& conn : _networkConnections) {
+                if (!conn->isConnected()) {
                     continue;
                 }
-                syncConnection->sendData(headerMessage(Network::ConnectedId));
-            }
-            for (Network* dataConnection : _dataTransferConnections) {
-                if (dataConnection->isConnected()) {
-                    dataConnection->sendData(headerMessage(Network::ConnectedId));
+                try {
+                    conn->sendData(headerMessage(Network::ConnectedId));
+                }
+                catch (const Error& e) {
+                    // That node is gone. Its own thread handles the disconnect
+                    Log::Warning(std::format("Connection {}: {}", conn->id(), e.what()));
                 }
             }
         }

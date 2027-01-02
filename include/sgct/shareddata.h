@@ -82,6 +82,19 @@ private:
     std::vector<std::vector<std::byte>> _unusedBuffers;
 };
 
+namespace detail {
+
+/**
+ * Throws an error if \p buffer does not have \p size more bytes at the position \p pos.
+ */
+SGCT_EXPORT void requireBytes(const std::vector<std::byte>& buffer, unsigned int pos,
+    size_t size);
+
+} // namespace detail
+
+// All deserialize functions throw an sgct::Error if the buffer ends before the value does,
+// for example when the server was built with a different order of values
+
 // The values are copied byte by byte, which is only possible for trivially copyable
 // types. A `static_assert` is used instead of a constraint, as the overloads for strings
 // below are explicit specializations of these templates
@@ -118,6 +131,8 @@ void deserializeObject(const std::vector<std::byte>& buffer, unsigned int& pos,
 {
     static_assert(std::is_trivially_copyable_v<T>, "Type has to be trivially copyable");
 
+    detail::requireBytes(buffer, pos, sizeof(T));
+
     // The value might not be correctly aligned in the buffer, so we can't dereference it
     std::memcpy(&value, buffer.data() + pos, sizeof(T));
     pos += sizeof(T);
@@ -137,6 +152,9 @@ void deserializeObject(const std::vector<std::byte>& buffer, unsigned int& pos,
     if (size == 0) {
         return;
     }
+
+    // Checked before the memory is allocated, as the size can be any number in invalid data
+    detail::requireBytes(buffer, pos, size * sizeof(T));
 
     value.resize(size);
     std::memcpy(value.data(), buffer.data() + pos, size * sizeof(T));
